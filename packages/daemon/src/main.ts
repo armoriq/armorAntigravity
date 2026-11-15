@@ -1,11 +1,12 @@
 import { armoriqPlugins } from "./armoriq.ts";
 import { AlreadyRunning, RestartRequired, startDaemon } from "./daemon.ts";
+import { reachPlugin } from "./reach.ts";
 import { RESTART_EXIT_CODE } from "./update.ts";
 
 try {
   const daemon = await startDaemon({
     env: process.env,
-    plugins: armoriqPlugins(),
+    plugins: [...armoriqPlugins(), reachPlugin()],
     onRestartRequired: () => void daemon.stop().then(() => process.exit(RESTART_EXIT_CODE)),
   });
   const shutdown = () => void daemon.stop().then(() => process.exit(0));
