@@ -5,6 +5,7 @@ import {
   createCoreDecide,
   createDecisionHandler,
   createMcpGate,
+  createPolicyBundle,
   createPolicySource,
   DEFAULT_OWN_MCP_SERVER,
   guardPaths,
@@ -15,11 +16,14 @@ import {
   type DecisionRecord,
   type HookInput,
   type MappedCall,
+  type PolicyAttribution,
   type SessionPair,
+  V2_AGENT,
 } from "@armorantigravity/adapter";
 import { DEFAULT_POLICY_SOURCE, toAuditRow, type AuditStatus, type Capability, type CompiledPolicy, type Decision, type Session as CoreSession, type SessionID, type ToolCall as CoreToolCall } from "@armorantigravity/core";
 import { callIdOf, createAgySource, evidencePlugin, type EvidenceRecorder } from "@armorantigravity/evidence";
 import {
+  AGENT_ID,
   conversationKey,
   createIntentRuntime,
   intentRegistration,
@@ -34,15 +38,47 @@ import type { HookPayload, HookResponse, Surface } from "@armorantigravity/proto
 import { homedir } from "node:os";
 import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
-import { loginBinding } from "./auth.ts";
+import { loginBinding, type AuthState, type FailClosed } from "./auth.ts";
+import { createHoldResolver, type SignedPlan } from "./hold.ts";
 import { createReachability, type Reachability } from "./reachability.ts";
 import { APP_DATA_DIRS } from "./surface.ts";
 
 const MAX_OPEN_CALLS = 10_000;
+const ORG_MODE_WAIT_MS = 3_000;
 
 type PostToolUse = Extract<HookPayload, { event: "PostToolUse" }>;
 type PreToolUse = Extract<HookPayload, { event: "PreToolUse" }>;
-type OpenCall = { readonly surface: Surface; readonly call: CoreToolCall; readonly decision: Decision; readonly capability: Capability; readonly at: number };
+type OpenCall = {
+  readonly surface: Surface;
+  readonly call: CoreToolCall;
+  readonly decision: Decision;
+  readonly attribution: PolicyAttribution;
+  readonly capability: Capability;
+  readonly at: number;
+  readonly orgMonitor: boolean;
+};
+
+const BUILTIN_ATTRIBUTION: PolicyAttribution = { source: "builtin", v2: null, ruleId: null, shadow: [] };
+
+// conmap's audit DTO rejects unknown top-level fields, so the deciding source rides in `input`
+// under a key every ArmorIQ plugin shares. A blocked v2 row also carries `output.matchedPolicy`,
+// the shape the console reads to name the policy (conmap iap.service matchedPolicy()).
+function withAttribution<T extends { input: Record<string, unknown>; output?: Record<string, unknown>; status: AuditStatus }>(row: T, a: PolicyAttribution): T {
+  const ruleId = a.v2?.rule ?? a.ruleId;
+  row.input = {
+    ...row.input,
+    armoriq_policy: {
+      source: a.source,
+      ...(a.v2 ? { policy_id: a.v2.policyId, policy_name: a.v2.policyName, policy_hash: a.v2.policyHash } : {}),
+      ...(ruleId ? { rule_id: ruleId } : {}),
+      ...(a.shadow.length ? { shadow: a.shadow.map((s) => ({ policy_id: s.policyId, policy_name: s.policyName, verdict: s.verdict, rule_id: s.rule })) } : {}),
+    },
+  };
+  if (a.v2 && (row.status === "blocked" || row.status === "held") && row.output === undefined) {
+    row.output = { matchedPolicy: { policyId: a.v2.policyId, name: a.v2.policyName, policyVersion: a.v2.policyHash } };
+  }
+  return row;
+}
 
 export const DOCTOR_COMMAND = "armorantigravity status";
 
@@ -99,10 +135,17 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     defaultSource: DEFAULT_POLICY_SOURCE,
     access,
     log,
+    onOrgMode: (mode) => {
+      const before = auth.mode();
+      auth.orgMode.set(mode);
+      if (auth.mode() !== before) log.info("workspace mode changed", { mode: mode.mode, notices: mode.notices });
+    },
   });
+  const bundle = createPolicyBundle({ access, log });
   const mcpGate = createMcpGate({ access, log, ownServer: DEFAULT_OWN_MCP_SERVER });
   const syncOrg = () => {
     void policy.refresh();
+    void bundle.refresh();
     void mcpGate.sync();
   };
 
@@ -134,15 +177,16 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     surface: Surface,
     call: CoreToolCall,
     decision: Decision,
+    attribution: PolicyAttribution,
     status: AuditStatus,
-    extra: { at: number; durationMs: number | null; error: string | null; capability: Capability },
+    extra: { at: number; durationMs: number | null; error: string | null; capability: Capability; orgMonitor: boolean },
   ) => {
     const { session, root } = sessions(surface, call.sessionId);
     const login = auth.uploadLogin();
     // Logged out is monitor mode: nothing is recorded, so no row can upload later under no user.
     if (!login) return;
     const row = toAuditRow({ call, session, root, status, decision, output: null, ...extra, userId: login.userId || undefined, userEmail: login.email || undefined }, ANTIGRAVITY);
-    recorder.audit(row, { surface });
+    recorder.audit(withAttribution(row, attribution), { surface });
   };
 
   const onDecision = (surface: Surface, record: DecisionRecord) => {
@@ -158,10 +202,10 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       at: record.at,
     });
     const capability = capabilityOf(record.call);
-    if (record.status !== "allowed") auditRow(surface, call, decision, record.status, { at: record.at, durationMs: null, error: null, capability });
+    if (record.status !== "allowed") auditRow(surface, call, decision, record.attribution, record.status, { at: record.at, durationMs: null, error: null, capability, orgMonitor: record.orgMonitor });
     // A held call the user approves still runs; its result row comes from PostToolUse.
     if (record.status !== "blocked") {
-      open.set(call.callId, { surface, call, decision, capability, at: record.at });
+      open.set(call.callId, { surface, call, decision, attribution: record.attribution, capability, at: record.at, orgMonitor: record.orgMonitor });
       if (open.size > MAX_OPEN_CALLS) open.delete(open.keys().next().value ?? call.callId);
     }
   };
@@ -172,48 +216,62 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     if (!opened) return;
     open.delete(callId);
     const status: AuditStatus = payload.error === "" ? "success" : "failed";
-    auditRow(opened.surface, opened.call, opened.decision, status, { at, durationMs: Math.max(0, at - opened.at), error: payload.error || null, capability: opened.capability });
+    auditRow(opened.surface, opened.call, opened.decision, opened.attribution, status, { at, durationMs: Math.max(0, at - opened.at), error: payload.error || null, capability: opened.capability, orgMonitor: opened.orgMonitor });
   };
 
-  // Spec 0002 posture. Signed in and the backend unreachable: only read calls run. Signed out by a 401
-  // (local_only), calls never wait on a probe, but one runs in the background so a working key comes back.
-  const unreachable = async (surface: Surface, payload: PreToolUse, at: number): Promise<HookResponse | null> => {
+  const posture = async (surface: Surface, payload: PreToolUse, at: number): Promise<HookResponse | null> => {
     const state = auth.state();
-    if (state.kind === "local_only") {
-      void reachability.check(state.login);
-      return null;
-    }
-    if ((state.kind !== "active" && state.kind !== "refused") || auth.mode() === "monitor") return null;
+    if (state.kind === "local_only") void reachability.check(state.login);
     const call: MappedCall = mapToolCall(payload.toolCall);
     if (capabilityOf(call) === "read") return null;
+    if (auth.failClosed()?.code === "org_mode_unknown") await withinMs(policy.refresh(), ORG_MODE_WAIT_MS);
+    const decision = closedFor(auth.failClosed()) ?? (await unusable(state)) ?? closedFor(auth.failClosed());
+    if (!decision) return null;
+    const response = toHookResponse(decision);
+    onDecision(surface, { conversationId: payload.conversationId, stepIdx: payload.stepIdx, at, call, decision, status: "blocked", response, attribution: BUILTIN_ATTRIBUTION, orgMonitor: false });
+    return response;
+  };
+
+  const unusable = async (state: AuthState): Promise<AdapterDecision | null> => {
+    if ((state.kind !== "active" && state.kind !== "refused") || auth.mode() === "monitor") return null;
+    if (bundle.agentMissing()) {
+      return { kind: "deny", code: "policy_bundle_unusable", reason: `the ArmorIQ policy bundle does not list the ${V2_AGENT} agent; only read calls run until it does. Run \`${DOCTOR_COMMAND}\` to check.`, ruleId: null };
+    }
     const reach = await reachability.check(state.login);
     if (reach.kind !== "unreachable") return null;
-    const decision: AdapterDecision = {
+    return {
       kind: "deny",
       code: "backend_unreachable",
       reason: `the ArmorIQ backend at ${state.login.backend} is unreachable (${reach.reason}); only read calls run until it answers. Run \`${DOCTOR_COMMAND}\` to check.`,
       ruleId: null,
     };
-    const response = toHookResponse(decision);
-    onDecision(surface, { conversationId: payload.conversationId, stepIdx: payload.stepIdx, at, call, decision, status: "blocked", response });
-    return response;
   };
 
   const builtin = { armoriqDir: ctx.paths.armoriqDir, ownTools: new Set<string>(OWN_TOOLS), shadowedTools: new Set<string>() };
   const guard = { home, protectedPaths: guardPaths(home) };
   // createCoreDecide resolves a session from the conversationId alone, but intent keys plans by surface too,
   // so each surface gets its own handler.
-  const handlers = new Map<Surface, (hook: HookInput) => HookResponse>();
+  const signedPlan = (surface: Surface, conversationId: string): SignedPlan | null => {
+    const root = runtime.root({ surface, conversationId });
+    const token = root?.token;
+    if (!root?.plan?.id || token?.status !== "active" || !token.jwt) return null;
+    return { planId: root.plan.id, jwt: token.jwt };
+  };
+  const handlers = new Map<Surface, (hook: HookInput) => HookResponse | Promise<HookResponse>>();
   const handlerFor = (surface: Surface) => {
     let handler = handlers.get(surface);
     if (!handler) {
       handler = createDecisionHandler({
         decide: createCoreDecide({ sessions: (id) => sessions(surface, id), builtin }),
         policy,
+        bundle,
+        userEmail: () => auth.uploadLogin()?.email || undefined,
         mcpGate,
         guard,
         log,
         onDecision: (record) => onDecision(surface, record),
+        orgMonitor: () => auth.orgMonitor(),
+        resolveHold: createHoldResolver({ access, plan: (id) => signedPlan(surface, id), agentId: AGENT_ID, builtinServer: AGENT_ID, log }),
       });
       handlers.set(surface, handler);
     }
@@ -228,7 +286,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     decide: withIntent(runtime, async (hook: HookContext) => {
       const surface = hook.session.surface;
       if (hook.payload.event !== "PreToolUse") return handlerFor(surface)(hook);
-      const blocked = await unreachable(surface, hook.payload, hook.receivedAt);
+      const blocked = await posture(surface, hook.payload, hook.receivedAt);
       // A probe can turn a 401 into local-only mode; decide with the mode it left behind.
       return blocked ?? handlerFor(surface)({ payload: hook.payload, mode: auth.mode(), receivedAt: hook.receivedAt });
     }),
@@ -245,6 +303,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
         async stop() {
           unsubscribe();
           policy.stop();
+          bundle.stop();
         },
       },
     ],
@@ -253,6 +312,16 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       return own ? runtime.mcpOutcome(own, args, waitMs) : null;
     },
   };
+}
+
+function closedFor(closed: FailClosed | null): AdapterDecision | null {
+  return closed ? { kind: "deny", code: closed.code, reason: closed.reason, ruleId: null } : null;
+}
+
+async function withinMs(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([work.catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
 }
 
 function isSessionId(id: string): id is SessionID {
@@ -290,8 +359,17 @@ function policyView(compiled: CompiledPolicy): PolicyView {
 // Core's Decision has no MCP gate verdicts: an unapproved server is a hold and a denied one a forbid.
 function toCoreDecision(decision: AdapterDecision): Decision {
   if (decision.kind === "ask") return { kind: "hold", ruleId: null, reason: decision.reason };
-  if (decision.kind === "deny" && decision.code === "mcp_server_denied") return { kind: "deny", code: "policy_forbid", reason: decision.reason, ruleId: decision.ruleId };
-  return decision;
+  if (decision.kind !== "deny") return decision;
+  switch (decision.code) {
+    case "mcp_server_denied":
+      return { kind: "deny", code: "policy_forbid", reason: decision.reason, ruleId: decision.ruleId };
+    case "login_rejected":
+    case "org_mode_unknown":
+    case "policy_bundle_unusable":
+      return { kind: "deny", code: "backend_unreachable", reason: `${decision.code}: ${decision.reason}`, ruleId: null };
+    default:
+      return { kind: "deny", code: decision.code, reason: decision.reason, ruleId: decision.ruleId };
+  }
 }
 
 function surfaceOf(runtime: IntentRuntime, conversationId: string): Surface {

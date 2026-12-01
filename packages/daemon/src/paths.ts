@@ -1,4 +1,5 @@
-import { DEFAULT_SOCKET_PATH, FALLBACK_DIR_NAME, MODE_FILE_NAME, SOCKET_PATH_ENV } from "@armorantigravity/protocol";
+import { FALLBACK_DIR_NAME, MODE_FILE_NAME } from "@armorantigravity/protocol";
+import { resolveArmoriqDir, resolveSocketPath } from "@armorantigravity/protocol/socket";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -17,12 +18,15 @@ export interface Paths {
   readonly configFile: string;
   readonly sessionsDir: string;
   readonly logFile: string;
+  // The agy rule the installer writes; the daemon keeps it in step with the mode. Null under ARMORIQ_HOME,
+  // a dev or test daemon, so it never rewrites the real ~/.gemini rule.
+  readonly rulesFile: string | null;
 }
 
 export function resolvePaths(env: Env): Paths {
-  const armoriqDir = env.ARMORIQ_HOME?.trim() || path.join(homedir(), ".armoriq");
+  const armoriqDir = resolveArmoriqDir(env, homedir());
   const dataDir = path.join(armoriqDir, PRODUCT);
-  const socket = expandHome(env[SOCKET_PATH_ENV]?.trim() || DEFAULT_SOCKET_PATH.replace("~/.armoriq", armoriqDir));
+  const socket = resolveSocketPath(env, homedir());
   return {
     armoriqDir,
     dataDir,
@@ -34,9 +38,6 @@ export function resolvePaths(env: Env): Paths {
     configFile: path.join(dataDir, "config.json"),
     sessionsDir: path.join(dataDir, "sessions"),
     logFile: path.join(dataDir, "logs", "agd.log"),
+    rulesFile: env.ARMORIQ_HOME?.trim() ? null : path.join(homedir(), ".gemini", "config", "rules", "armoriq.md"),
   };
-}
-
-function expandHome(p: string): string {
-  return p === "~" || p.startsWith("~/") ? path.join(homedir(), p.slice(1)) : p;
 }

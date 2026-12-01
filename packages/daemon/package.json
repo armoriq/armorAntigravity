@@ -1,6 +1,6 @@
 {
   "name": "@armorantigravity/daemon",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "bin": { "armoriq-agd": "./src/main.ts" },
@@ -15,5 +15,8 @@
     "@armorantigravity/intent": "workspace:*",
     "@armorantigravity/protocol": "workspace:*",
     "@armoriq/sdk-dev": "^0.8.17"
+  },
+  "devDependencies": {
+    "@armoriq/policy-ir": "0.1.9"
   }
 }

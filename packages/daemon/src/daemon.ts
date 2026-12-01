@@ -23,6 +23,7 @@ import { readConfig } from "./config.ts";
 import { acquireInstanceLock } from "./lock.ts";
 import { fileLog, type Log } from "./log.ts";
 import { resolvePaths, type Env, type Paths } from "./paths.ts";
+import { syncRules } from "./rules.ts";
 import type { DaemonEvent, DaemonPlugin, DecisionHandler, EventObserver, HookContext, McpOutcomeHandler, Pump } from "./plugin.ts";
 import { createSessionStore, type SessionStore } from "./sessions.ts";
 import { stubDecide } from "./stub.ts";
@@ -33,6 +34,8 @@ export const SESSION_IDLE_MS = 30 * 60 * 1000;
 const IDLE_SWEEP_MS = 60_000;
 const SHUTDOWN_BUDGET_MS = 10_000;
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
+// Below sun_path on macOS (104) and Linux (108); libuv silently truncates a longer bind path.
+const MAX_BIND_PATH_BYTES = 100;
 
 export interface DaemonOptions {
   readonly env: Env;
@@ -123,6 +126,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon> {
   const kickAll = () => pumps.forEach((p) => p.kick());
 
   publishMode(paths, auth.mode(), log);
+  // The hook falls back to this mode file while the daemon is down, so a workspace switch rewrites it too.
+  const stopOrgMode = auth.orgMode.onChange(() => publishMode(paths, auth.mode(), log));
   let lastUploadLogin = auth.uploadLogin();
   const unsubscribe = auth.onChange((state) => {
     publishMode(paths, auth.mode(), log);
@@ -278,6 +283,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon> {
         if (!results) log.error("pumps did not flush within the shutdown budget");
         await sessions.flush();
         unsubscribe();
+        stopOrgMode();
         auth.stop();
         removeQuietly(paths.socket);
         lock.release();
@@ -316,10 +322,25 @@ function listen(socketPath: string, onConnection: (socket: Socket) => void): Pro
   return new Promise((resolve, reject) => {
     const server = createServer(onConnection);
     server.once("error", reject);
-    server.listen(socketPath, () => {
-      chmodSync(socketPath, 0o600);
-      resolve(server);
-    });
+    const ready = () => {
+      try {
+        chmodSync(socketPath, 0o600);
+        resolve(server);
+      } catch (error) {
+        server.close();
+        reject(error);
+      }
+    };
+    if (Buffer.byteLength(socketPath) <= MAX_BIND_PATH_BYTES) return void server.listen(socketPath, ready);
+    // A path too long for sun_path is bound from its own directory, the way agd-hook dials it
+    // (dial_from_directory). Node binds a pipe synchronously inside listen(), so the cwd is restored at once.
+    const cwd = process.cwd();
+    process.chdir(path.dirname(socketPath));
+    try {
+      server.listen(path.basename(socketPath), ready);
+    } finally {
+      process.chdir(cwd);
+    }
   });
 }
 
@@ -327,6 +348,7 @@ function listen(socketPath: string, onConnection: (socket: Socket) => void): Pro
 // published here so they cannot drift: the hook never builds a response, it copies one of these files.
 function publishMode(paths: Paths, mode: Mode, log: Log): void {
   writeAtomic(paths.modeFile, `${mode}\n`, log);
+  if (paths.rulesFile) syncRules(paths.rulesFile, mode, log);
   try {
     mkdirSync(paths.fallbackDir, { recursive: true, mode: 0o700 });
   } catch (error) {

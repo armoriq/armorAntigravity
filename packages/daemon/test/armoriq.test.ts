@@ -9,6 +9,7 @@ import { armoriqPlugins } from "../src/armoriq.ts";
 import { startDaemon, type RunningDaemon } from "../src/daemon.ts";
 import { compileHook, hostTarget } from "../../../scripts/build-hook.ts";
 import { sandboxHome } from "./sandbox.ts";
+import { compile, parseYaml } from "@armoriq/policy-ir";
 
 const hookBuildDir = mkdtempSync(path.join(tmpdir(), "agd-hook-agy-"));
 const HOOK = path.join(hookBuildDir, "agd-hook");
@@ -45,6 +46,10 @@ type BackendHealth = "up" | "down" | "unauthorized";
 function stubBackend() {
   const seen: Seen[] = [];
   const health: { now: BackendHealth } = { now: "up" };
+  const bundle: { now: unknown } = { now: { orgId: "org-1", agents: [{ agentId: "armorantigravity", name: "armorantigravity", registeredName: null, registered: false, inactive: false, policy: null, policies: [], tools: [], members: [] }] } };
+  const profile = { failing: false, delayMs: 0 };
+  // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
+  const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
     schemaVersion: "armor.policy.v1",
     defaults: { decision: "allow" },
@@ -64,7 +69,12 @@ function stubBackend() {
         return Response.json({ orgId: "org-1", userId: "user-1" });
       }
       if (health.now === "down") return new Response("", { status: 503 });
-      if (route === "GET /policies/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z" });
+      if (route === "GET /policy/bundles/current") return Response.json(bundle.now, { headers: { ETag: `"${Bun.hash(JSON.stringify(bundle.now))}"` } });
+      if (route === "GET /policies/profiles/active" && profile.failing) {
+        await Bun.sleep(profile.delayMs);
+        return new Response("", { status: 500 });
+      }
+      if (route === "GET /policies/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
       // The fields the SDK's getIntentToken reads from conmap's /iap/sdk/token.
       if (route === "POST /iap/sdk/token") {
         return Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", token: { expires_at: Date.now() / 1000 + 3600, signature: "sig" }, jwt_token: "jwt", policy_validation: { validated: false } });
@@ -78,7 +88,7 @@ function stubBackend() {
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -140,9 +150,9 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
 
   daemon = await startDaemon({ env: {}, plugins: armoriqPlugins(), log: quiet });
-  expect(daemon.auth.mode()).toBe("enforce");
   await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
   await Bun.sleep(100);
+  expect(daemon.auth.mode()).toBe("enforce");
 
   const r3 = captured();
   const at = (seq: number): Capture => {
@@ -190,6 +200,67 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   );
   for (const row of rows) expect(row).toMatchObject({ session_id: runCommand.stdin.conversationId, agent_id: "antigravity", client_id: "armorantigravity", user_id: "user-1" });
   expect(backend.seen.some((r) => r.path === "/v1/traces")).toBe(true);
+}, 60_000);
+
+// One agent-targeted v2 policy as conmap's bundle serves it, compiled by policy-ir like conmap compiles it.
+function v2Bundle(name: string, rules: string, sections = "") {
+  const yaml = `apiVersion: armor.io/v2\nkind: Policy\nmetadata:\n  name: ${name}\n  orgId: 11111111-1111-4111-8111-111111111111\ntarget:\n  agent: armorantigravity\nspec:\n  tools:\n    default: allow\n    rules:\n${rules}${sections}`;
+  const parsed = parseYaml(yaml);
+  const document = parsed.source ? compile(parsed.source, [], { policyId: `id-${name}` }).document : null;
+  if (!document) throw new Error(`policy ${name} did not compile`);
+  const policy = { policyId: `id-${name}`, name, policyHash: `sha256:${name}`, document };
+  return { orgId: "org-1", agents: [{ agentId: "armorantigravity", name: "armorantigravity", registeredName: null, registered: false, inactive: false, policy, policies: [{ ...policy, targetType: "agent", status: "active" }], tools: [], members: [] }] };
+}
+
+test("a v2 policy blocks through agd-hook with its name, v1 still applies where v2 is silent, and rows record the deciding source", async () => {
+  backend.bundle.now = v2Bundle("No shell", "      run_command: block\n");
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await Bun.sleep(100);
+  const r3 = captured();
+  const at = (seq: number): Capture => {
+    const c = r3.get(seq);
+    if (!c) throw new Error(`no capture ${seq}`);
+    return c;
+  };
+
+  expect(await hook(at(3))).toEqual({ decision: "deny", reason: 'ArmorIQ blocked this call [policy_forbid]: ArmorIQ policy "No shell" blocks this call (rule run_command#0)' });
+  expect(await hook(at(27))).toEqual({ decision: "deny", reason: expect.stringContaining("org-no-web-search") });
+  await daemon.stop();
+  daemon = null;
+
+  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  expect(rows.find((r) => r.tool === "run_command")).toMatchObject({
+    status: "blocked",
+    input: { armoriq_policy: { source: "v2", policy_id: "id-No shell", policy_name: "No shell", policy_hash: "sha256:No shell", rule_id: "run_command#0" } },
+    output: { matchedPolicy: { policyId: "id-No shell", name: "No shell", policyVersion: "sha256:No shell" } },
+  });
+  expect(rows.find((r) => r.tool === "search_web")).toMatchObject({ status: "blocked", input: { armoriq_policy: { source: "v1_org", rule_id: "org-no-web-search" } } });
+}, 60_000);
+
+test("native hook applies a v2 folder rule to direct reads and shell operands", async () => {
+  backend.bundle.now = v2Bundle(
+    "Private fixtures", "      run_command: allow\n",
+    '  files:\n    deny: ["**/private fixtures/**"]\n',
+  );
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  const captures = captured();
+  const shell = captures.get(3);
+  const mcp = captures.get(35);
+  if (!shell || !mcp) throw new Error("missing hook capture");
+  const plan = { goal: "Read a public fixture", steps: [{ action: "run_command", description: "read public fixture" }] };
+  const toolCall = { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } };
+  expect(await hook({ ...mcp, stdin: { ...mcp.stdin, toolCall } })).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toMatchObject({ text: expect.stringMatching(/^Intent registered/) });
+  const run = (CommandLine: string) => hook({
+    ...shell,
+    stdin: { ...shell.stdin, toolCall: { name: "run_command", args: { CommandLine, Cwd: sandbox.home } } },
+  });
+  const reason = expect.stringContaining('ArmorIQ policy "Private fixtures"');
+  expect(await hook(agy14("read_file", { Path: path.join(sandbox.home, "private fixtures", "note.txt") }))).toMatchObject({ decision: "deny", reason });
+  expect(await run('cat "private fixtures/note.txt"')).toMatchObject({ decision: "deny", reason });
+  expect(await run("cat public/note.txt")).toEqual({ decision: "allow" });
 }, 60_000);
 
 const AGY_14 = path.join(import.meta.dir, "../../adapter/test/fixtures/captured");
@@ -293,13 +364,140 @@ function uploaded(): Record<string, unknown>[] {
   return backend.seen.filter((r) => r.path === "/iap/audit/batch" && r.accepted).flatMap((r) => (isRows(r.body) ? r.body.rows : []));
 }
 
-test("a 401 from the backend means signed out: local-only mode, nothing blocked as unreachable", async () => {
+test("a 401 from the backend blocks every non-read call and asks for a new login", async () => {
   daemon = await signedInDaemon();
   backend.health.now = "unauthorized";
-  const write = captured().get(11);
-  if (!write) throw new Error("no capture 11");
-  expect(await hook(write)).toEqual({ decision: "allow" });
+  const r3 = captured();
+  const write = r3.get(11)!;
+  expect(await hook(write)).toEqual({ decision: "deny", reason: expect.stringMatching(/^ArmorIQ blocked this call \[login_rejected\]: .*login/) });
   expect(daemon.auth.state().kind).toBe("local_only");
+  expect(await hook(r3.get(19)!)).toEqual({ decision: "allow" });
+  expect(await hook(r3.get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[login_rejected]") });
+  expect(readFileSync(daemon.paths.modeFile, "utf8").trim()).toBe("enforce");
+}, 60_000);
+
+test("a workspace mode the backend never confirmed blocks non-read calls until it answers", async () => {
+  backend.profile.failing = true;
+  daemon = await signedInDaemon();
+  expect(daemon.auth.mode()).toBe("enforce");
+  const r3 = captured();
+  backend.profile.delayMs = 2_000;
+  const read = await timed(hook(r3.get(19)!));
+  expect(read.value).toEqual({ decision: "allow" });
+  expect(read.ms).toBeLessThan(1_000);
+  expect(await hook(r3.get(3)!)).toEqual({ decision: "deny", reason: expect.stringMatching(/^ArmorIQ blocked this call \[org_mode_unknown\]/) });
+  backend.profile.delayMs = 0;
+  expect(readFileSync(daemon.paths.modeFile, "utf8").trim()).toBe("enforce");
+
+  backend.mode.now = "shadow";
+  backend.profile.failing = false;
+  expect(await hook(r3.get(3)!)).toEqual({ decision: "allow" });
   expect(daemon.auth.mode()).toBe("monitor");
-  expect(readFileSync(daemon.paths.modeFile, "utf8").trim()).toBe("monitor");
+}, 60_000);
+
+test("a bundle that does not list this agent blocks non-read calls in Block, and only there", async () => {
+  backend.bundle.now = { orgId: "org-1", agents: [] };
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await Bun.sleep(100);
+  const r3 = captured();
+  expect(await hook(r3.get(19)!)).toEqual({ decision: "allow" });
+  expect(await hook(r3.get(3)!)).toEqual({ decision: "deny", reason: expect.stringMatching(/^ArmorIQ blocked this call \[policy_bundle_unusable\]/) });
+  await daemon.stop();
+
+  backend.mode.now = "shadow";
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.filter((r) => r.path === "/policy/bundles/current").length >= 2);
+  await Bun.sleep(100);
+  expect(await hook(r3.get(3)!)).toEqual({ decision: "allow" });
+}, 60_000);
+
+test("a Quiet workspace: every captured call runs, nothing reaches the agent, and rows carry what Block would have done", async () => {
+  backend.mode.now = "shadow";
+  backend.bundle.now = v2Bundle("No reads", "      view_file: block\n");
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await Bun.sleep(100);
+  expect(daemon.auth.mode()).toBe("monitor");
+  const r3 = captured();
+  const at = (seq: number): Capture => {
+    const c = r3.get(seq);
+    if (!c) throw new Error(`no capture ${seq}`);
+    return c;
+  };
+
+  // No plan directive, and the forbidden search, the plan-less write and the v2-blocked read all run.
+  expect(await hook(at(1))).toBeNull();
+  for (const [pre, post] of [[11, 13], [19, 21], [27, 29]] as const) {
+    expect(await hook(at(pre))).toEqual({ decision: "allow" });
+    expect(await hook(at(post))).toBeNull();
+  }
+  await daemon.stop();
+  daemon = null;
+
+  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  expect(rows.map((r) => [r.tool, r.status, r.would_be ?? null, r.would_be_code ?? null])).toEqual(
+    expect.arrayContaining([
+      ["write_to_file", "success", null, null],
+      ["view_file", "success", "block", "policy_forbid"],
+      ["search_web", "success", "block", "policy_forbid"],
+    ]),
+  );
+  expect(rows.find((r) => r.tool === "search_web")?.would_be_reason).toContain("org-no-web-search");
+  expect(backend.seen.some((r) => r.path === "/iap/sdk/enforce" || r.path === "/iap/sdk/token")).toBe(false);
+}, 60_000);
+
+test("a Block workspace: an MCP call the user approves at the prompt runs, and its row has no would_be", async () => {
+  backend.mode.now = "enforce";
+  daemon = await signedInDaemon();
+  expect(daemon.auth.mode()).toBe("enforce");
+  const r3 = captured();
+  const mcp = r3.get(35)!;
+  const mcpResult = r3.get(37)!;
+  const plan = { goal: "Echo", steps: [{ action: "mcp_agspike_global_echo" }] };
+  const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
+  expect(await hook(mcp)).toMatchObject({ decision: "ask" });
+  // The user approved at agy's prompt, so the call ran.
+  expect(await hook(mcpResult)).toBeNull();
+  await daemon.stop();
+  daemon = null;
+
+  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  const echo = rows.filter((r) => r.tool === "mcp_agspike_global_echo");
+  expect(echo.map((r) => [r.status, r.would_be ?? null])).toEqual([
+    ["held", null],
+    ["success", null],
+  ]);
+}, 60_000);
+
+test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG_MODE=enforce forces it", async () => {
+  // The installed agy rule follows the mode: no plan instruction outside Block.
+  const shippedRule = readFileSync(path.join(import.meta.dir, "..", "..", "mcp", "rules", "armoriq.md"), "utf8");
+  const ruleFile = path.join(sandbox.home, ".gemini", "config", "rules", "armoriq.md");
+  mkdirSync(path.dirname(ruleFile), { recursive: true });
+  writeFileSync(ruleFile, shippedRule);
+  backend.mode.now = "shadow";
+  daemon = await signedInDaemon();
+  expect(daemon.auth.mode()).toBe("monitor");
+  expect(readFileSync(ruleFile, "utf8")).not.toContain("register_intent_plan once");
+  const search = captured().get(27)!;
+  expect(await hook(search)).toEqual({ decision: "allow" });
+  await daemon.stop();
+
+  backend.mode.now = "enforce";
+  daemon = await signedInDaemon();
+  expect(daemon.auth.mode()).toBe("enforce");
+  expect(readFileSync(ruleFile, "utf8")).toBe(shippedRule);
+  // Kept on disk, so a restart before the next pull stays in Block.
+  expect(readFileSync(path.join(sandbox.home, ".armoriq", "armorantigravity", "org-mode.json"), "utf8")).toContain('"mode":"enforce"');
+  expect(await hook(search)).toEqual({ decision: "deny", reason: expect.stringContaining("[policy_forbid]") });
+  await daemon.stop();
+
+  backend.mode.now = "shadow";
+  daemon = await startDaemon({ env: { ARMORIQ_ORG_MODE: "enforce" }, plugins: armoriqPlugins(), log: quiet });
+  await until(() => backend.seen.filter((r) => r.path === "/policies/profiles/active").length >= 3);
+  await Bun.sleep(100);
+  expect(daemon.auth.mode()).toBe("enforce");
 }, 60_000);
