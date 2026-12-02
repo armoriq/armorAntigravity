@@ -1,5 +1,5 @@
 import type { Log } from "@armorantigravity/core";
-import type { SpanSink, SpooledExportResult, SpooledSpanBatch } from "@armoriq/sdk-dev";
+import type { SpanSink, SpooledExportResult, SpooledSpanBatch } from "@armoriq/sdk";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";

@@ -1,6 +1,6 @@
 import { toAuditRow, type Decision, type Session, type SessionID } from "@armorantigravity/core";
 import type { HookPayload } from "@armorantigravity/protocol";
-import type { SpooledSpanBatch } from "@armoriq/sdk-dev";
+import type { SpooledSpanBatch } from "@armoriq/sdk";
 import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";

@@ -1,5 +1,5 @@
 import type { Log, Login } from "@armorantigravity/core";
-import type { ClientIdentity } from "@armoriq/sdk-dev";
+import type { ClientIdentity } from "@armoriq/sdk";
 
 // The slice of the daemon's Auth the pumps use, so this package never imports the daemon.
 export interface Uploads {

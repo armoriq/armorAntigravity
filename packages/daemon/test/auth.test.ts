@@ -1,4 +1,4 @@
-import { removeProfile, saveLoginProfile } from "@armoriq/sdk-dev/dist/credentials.js";
+import { removeProfile, saveLoginProfile } from "@armoriq/sdk/dist/credentials.js";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";

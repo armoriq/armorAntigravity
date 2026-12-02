@@ -1,5 +1,5 @@
 import { redactText, sanitizeParams, type Decision, type Login, type TokenUsageEntry } from "@armorantigravity/core";
-import type { ArmorIQTelemetryRuntime, OtelSession, PolicyResult, TelemetryRuntimeOptions } from "@armoriq/sdk-dev";
+import type { ArmorIQTelemetryRuntime, OtelSession, PolicyResult, TelemetryRuntimeOptions } from "@armoriq/sdk";
 import { createHash } from "node:crypto";
 import { AGENT_ID, PRODUCT, type EvidenceDeps } from "../context.ts";
 import { createTraceSpool, type ShipRound, type TraceSpool } from "../io/trace-spool.ts";
@@ -42,7 +42,7 @@ const MAX_BUFFERED = 5_000;
 const STOP_DEADLINE_MS = 2_000;
 const SHIP_DEADLINE_MS = 15_000;
 
-type Sdk = typeof import("@armoriq/sdk-dev");
+type Sdk = typeof import("@armoriq/sdk");
 type Turn = { session: OtelSession; lastAt: number };
 type Shipper = { key: string; rt: ArmorIQTelemetryRuntime; turnRuntime: () => ArmorIQTelemetryRuntime };
 
@@ -119,7 +119,7 @@ export function createTracePump(deps: EvidenceDeps, options: TracePumpOptions = 
   let timer: ReturnType<typeof setInterval> | null = null;
 
   async function loadSdk(): Promise<Sdk> {
-    sdk ??= await import("@armoriq/sdk-dev");
+    sdk ??= await import("@armoriq/sdk");
     return sdk;
   }
 

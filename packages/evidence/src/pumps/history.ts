@@ -1,5 +1,5 @@
 import type { Login } from "@armorantigravity/core";
-import type { UsageRunReport } from "@armoriq/sdk-dev";
+import type { UsageRunReport } from "@armoriq/sdk";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";

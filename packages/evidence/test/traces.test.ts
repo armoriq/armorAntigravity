@@ -1,4 +1,4 @@
-import { parsePolicyLease, type SpooledSpan, type SpooledSpanBatch } from "@armoriq/sdk-dev";
+import { parsePolicyLease, type SpooledSpan, type SpooledSpanBatch } from "@armoriq/sdk";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
