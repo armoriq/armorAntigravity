@@ -2,10 +2,10 @@ import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
 import { rulesFileText } from "@armorantigravity/intent";
 import type { Log } from "./log.ts";
 
-// The installer's marker: only a rules file it wrote is ever rewritten.
-const INSTALLED_MARKER = "ArmorIQ intent enforcement";
+// The installer's markers: only a rules file it wrote is ever rewritten. Older installs open with "enforcement".
+const INSTALLED_MARKERS = ["ArmorIQ intent enforcement", "ArmorIQ intent capture"];
 
-// agy reads the rule on every conversation, so it follows the mode: the plan instruction only in enforce.
+// agy reads the rule on every conversation; an older install, including the no-plan Monitor text, is brought up to date.
 export function syncRules(file: string, mode: "enforce" | "monitor", log: Log): void {
   let current: string;
   try {
@@ -14,7 +14,7 @@ export function syncRules(file: string, mode: "enforce" | "monitor", log: Log): 
     return;
   }
   const next = rulesFileText(mode);
-  if (current === next || !current.includes(INSTALLED_MARKER)) return;
+  if (current === next || !INSTALLED_MARKERS.some(marker => current.includes(marker))) return;
   // Through a symlink (dotfile managers) the target is replaced and the link kept.
   let target = file;
   try {
