@@ -122,7 +122,7 @@ describe("usage pump", () => {
     expect(accepted.flatMap((b) => b.snapshots.map((s) => s.sessionId))).toEqual([ROOT]);
   });
 
-  test("titles wait while the SDK refuses the title source, and go out once it accepts it", async () => {
+  test("titles go out with the antigravity source through the installed SDK, and wait while an SDK refuses it", async () => {
     const t = Date.UTC(2026, 9, 11, 17);
     const read = { steps: [step("s1", t)], title: { text: "Fix the flaky login test", at: t }, parentId: null, problems: [] };
     const held = setup();
@@ -130,13 +130,12 @@ describe("usage pump", () => {
     held.usage.start();
     await until(() => held.backend.batches().length > 0);
     await held.usage.stop();
-    expect(held.backend.batches().flatMap((b) => b.sessions ?? [])).toEqual([]);
+    expect(held.backend.batches().flatMap((b) => b.sessions ?? [])).toMatchObject([{ sessionId: ROOT, title: "Fix the flaky login test", titleSource: "antigravity-session-title" }]);
 
 
-    // With an SDK that accepts the source, the title rides in `sessions` with the antigravity source.
     const batches: UsageBatch[] = [];
-    const accepting: UsageClient = {
-      titles: true,
+    const refusing: UsageClient = {
+      titles: false,
       initialize: async () => ({ ok: true, value: { generation: "0b9f6c56-3d0e-4c4e-9c55-2f1f4c6b8a10" } }),
       send: async (b) => (batches.push(b), { ok: true, value: null }),
       reportRun: async () => ({ ok: true, value: { historyCompleted: false } }),
@@ -144,12 +143,12 @@ describe("usage pump", () => {
     };
     const tmp = tempDir();
     cleanups.push(tmp.cleanup);
-    const usage = createUsagePump({ dataDir: tmp.dir, uploads: uploads(() => login("http://127.0.0.1:9")), log: quietLog }, { intervalMs: 60_000, persistDelayMs: 10, client: async () => accepting });
+    const usage = createUsagePump({ dataDir: tmp.dir, uploads: uploads(() => login("http://127.0.0.1:9")), log: quietLog }, { intervalMs: 60_000, persistDelayMs: 10, client: async () => refusing });
     await observeConversation({ usage, source: sourceOf({ [ROOT]: read }), ref: ref(ROOT), rootOf: (id) => id });
     usage.start();
-    await until(() => batches.some((b) => b.sessions.length > 0));
+    await until(() => batches.length > 0);
     await usage.stop();
-    expect(batches.flatMap((b) => b.sessions)).toEqual([{ sessionId: ROOT, title: "Fix the flaky login test", titleSource: "antigravity-session-title", titleUpdatedAt: new Date(t).toISOString() }]);
+    expect(batches.flatMap((b) => b.sessions)).toEqual([]);
   });
 
   test("the usage dir follows the PRD layout", async () => {

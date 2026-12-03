@@ -1,4 +1,4 @@
-import { saveLoginProfile } from "@armoriq/sdk-dev/dist/credentials.js";
+import { saveLoginProfile } from "@armoriq/sdk/dist/credentials.js";
 import { DAEMON_UNAVAILABLE_CODE, DAEMON_UNAVAILABLE_REASON, HOOK_FRAME_TAG, type HookEvent } from "@armorantigravity/protocol";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";

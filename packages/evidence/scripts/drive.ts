@@ -3,8 +3,8 @@
 // transcript reader (#5) land, the hook payloads and token counts below stand in for Antigravity's.
 //
 //   HOME=<sandbox> ARMORIQ_BACKEND_URL=http://localhost:3000 bun packages/evidence/scripts/drive.ts
-import { loadLoginContext } from "@armoriq/sdk-dev/dist/credentials.js";
-import { clientHeaders } from "@armoriq/sdk-dev";
+import { loadLoginContext } from "@armoriq/sdk/dist/credentials.js";
+import { clientHeaders } from "@armoriq/sdk";
 import type { AuditRow } from "@armorantigravity/core";
 import type { HookPayload } from "@armorantigravity/protocol";
 import { randomUUID } from "node:crypto";

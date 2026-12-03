@@ -1,4 +1,4 @@
-import type { IntentToken } from "@armoriq/sdk-dev";
+import type { IntentToken } from "@armoriq/sdk";
 import { AGENT_ID, type CallResult, type DelegateRequest, type Delegation, type Draft, type IntentBackend, type Login, type Minted } from "./types.ts";
 
 export const TOKEN_VALIDITY_SECONDS = 3600;
@@ -7,7 +7,7 @@ const TIMEOUT_MS = 5000;
 const ATTEMPTS = 2;
 const KEPT_TOKENS = 512;
 
-type Sdk = typeof import("@armoriq/sdk-dev");
+type Sdk = typeof import("@armoriq/sdk");
 type Client = InstanceType<Sdk["ArmorIQClient"]>;
 type Seen = { status?: number; body?: unknown };
 type StatusMap<T> = (status: number) => CallResult<T> | null;
@@ -60,7 +60,7 @@ const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x
 
 export function createSdkBackend(options: SdkBackendOptions): IntentBackend {
   let sdkPromise: Promise<Sdk> | null = null;
-  const loadSdk = () => (sdkPromise ??= (options.loadSdk ?? (() => import("@armoriq/sdk-dev")))());
+  const loadSdk = () => (sdkPromise ??= (options.loadSdk ?? (() => import("@armoriq/sdk")))());
   // trust_delegate needs the parent's full token, which only the mint response carries.
   const tokens = new Map<string, IntentToken>();
 

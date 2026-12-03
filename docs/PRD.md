@@ -53,7 +53,7 @@ It must reach parity with ArmorClaude, ArmorCodex and ArmorOpenCode **including 
 The auth, intent, token, session and drift flows must match ArmorOpenCode `dev` (29bec8c) exactly, field for field, so the backend and console treat an Antigravity session the same way. The places where ArmorClaude does better are noted. Paths refer to the armorOpenCode repo unless they are marked SDK or CL.
 
 ### Auth flow
-- **Login command:** `npx -y @armoriq/sdk-dev@<pinned> login --product armorantigravity`, with `ARMORIQ_BACKEND_URL` set by the installer. Bun installs fall back to `bunx`.
+- **Login command:** `npx -y @armoriq/sdk@<pinned> login --product armorantigravity`, with `ARMORIQ_BACKEND_URL` set by the installer. Bun installs fall back to `bunx`.
 - **Device flow** (SDK `cli/commands/auth.ts`):
   - `POST /auth/device/code {product, deviceId, deviceName}`.
   - `verification_uri_complete` must sit on the dashboard origin at `/auth/device`.

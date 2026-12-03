@@ -10,6 +10,6 @@
     "@armorantigravity/daemon": "workspace:*",
     "@armorantigravity/mcp": "workspace:*",
     "@armorantigravity/protocol": "workspace:*",
-    "@armoriq/sdk-dev": "^0.8.17"
+    "@armoriq/sdk": "^0.8.24"
   }
 }

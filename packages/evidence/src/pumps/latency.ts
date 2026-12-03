@@ -1,4 +1,4 @@
-import type { RecordTokenLatencyPayload } from "@armoriq/sdk-dev";
+import type { RecordTokenLatencyPayload } from "@armoriq/sdk";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PRODUCT, type EvidenceDeps } from "../context.ts";
@@ -39,7 +39,7 @@ export function createLatencyPump(deps: EvidenceDeps & { usage: Pick<UsagePump, 
   const savePending = () => writeJson(pendingPath, [...touched]);
 
   const store = (async () => {
-    const { TurnTimingStore } = await import("@armoriq/sdk-dev");
+    const { TurnTimingStore } = await import("@armoriq/sdk");
     return new TurnTimingStore(path.join(dir, "turns"));
   })();
 
@@ -62,7 +62,7 @@ export function createLatencyPump(deps: EvidenceDeps & { usage: Pick<UsagePump, 
   async function send(): Promise<void> {
     const ready = await deps.usage.client();
     if (!ready) return;
-    const { turnLatencyPayloads } = await import("@armoriq/sdk-dev");
+    const { turnLatencyPayloads } = await import("@armoriq/sdk");
     const s = await store;
     for (const sessionId of [...touched]) {
       touched.delete(sessionId);
