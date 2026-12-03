@@ -8,7 +8,7 @@ import {
   type UsageCallSession,
   type UsageSnapshot,
 } from "@armorantigravity/core";
-import type { RecordTokenLatencyPayload, TokenUsageBatch, TokenUsageSessionTitle, UsageCallResult, UsageRunReport } from "@armoriq/sdk-dev";
+import type { RecordTokenLatencyPayload, TokenUsageBatch, TokenUsageSessionTitle, UsageCallResult, UsageRunReport } from "@armoriq/sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -46,7 +46,7 @@ export const isFenced = (r: UsageResult<unknown>) => !r.ok && r.status === 409 &
 
 // The SDK client is loaded only from a pump, never on the hook path.
 export async function createUsageClient(login: Login, uploads: Uploads): Promise<UsageClient> {
-  const sdk = await import("@armoriq/sdk-dev");
+  const sdk = await import("@armoriq/sdk");
   const client = new sdk.ArmorIQClient({ apiKey: login.apiKey, backendEndpoint: login.backend, product: PRODUCT, client: uploads.client });
   const result = <T>(r: UsageCallResult<T>): UsageResult<T> => {
     if (r.ok) return { ok: true, value: r.value };
@@ -87,7 +87,7 @@ type SdkTitleSource = TokenUsageSessionTitle["titleSource"];
 // The SDK checks titleSource against its own list before any request. Asking it, rather than
 // pinning a version, lets a newer SDK that knows this product's source enable titles unchanged.
 async function titleSourceAccepted(): Promise<boolean> {
-  const { batchError } = await import("@armoriq/sdk-dev/dist/usage_sync.js");
+  const { batchError } = await import("@armoriq/sdk/dist/usage_sync.js");
   const id = randomUUID();
   const title = { sessionId: "probe", title: "probe", titleSource: TITLE_SOURCE, titleUpdatedAt: new Date().toISOString() };
   // Deliberately outside the SDK's type: the probe asks whether its runtime list has the source.

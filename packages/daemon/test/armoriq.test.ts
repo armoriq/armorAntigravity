@@ -1,4 +1,4 @@
-import { saveLoginProfile } from "@armoriq/sdk-dev/dist/credentials.js";
+import { saveLoginProfile } from "@armoriq/sdk/dist/credentials.js";
 import { isHookEvent, PROTOCOL_VERSION, type HookEvent } from "@armorantigravity/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

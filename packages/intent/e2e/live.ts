@@ -82,7 +82,7 @@ const root = registry.root(key)!;
 audit.push(intentAuditRow({ verdict, conversation: root, root, tool: "write_to_file", input: args, userId: login.userId, at: Date.now() }));
 const span = policySpanResult(verdict);
 show("policy span result", span);
-const sdk = await import("@armoriq/sdk-dev");
+const sdk = await import("@armoriq/sdk");
 const telemetry = new sdk.ArmorIQTelemetryRuntime({
   backendEndpoint: login.backend,
   apiKey: login.apiKey,

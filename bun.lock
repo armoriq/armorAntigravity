@@ -27,18 +27,18 @@
         "@armorantigravity/daemon": "workspace:*",
         "@armorantigravity/mcp": "workspace:*",
         "@armorantigravity/protocol": "workspace:*",
-        "@armoriq/sdk-dev": "^0.8.17",
+        "@armoriq/sdk": "^0.8.24",
       },
     },
     "packages/core": {
       "name": "@armorantigravity/core",
       "devDependencies": {
-        "@armoriq/sdk-dev": "0.8.17",
+        "@armoriq/sdk": "^0.8.24",
       },
     },
     "packages/daemon": {
       "name": "@armorantigravity/daemon",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "bin": {
         "armoriq-agd": "./src/main.ts",
       },
@@ -48,7 +48,7 @@
         "@armorantigravity/evidence": "workspace:*",
         "@armorantigravity/intent": "workspace:*",
         "@armorantigravity/protocol": "workspace:*",
-        "@armoriq/sdk-dev": "^0.8.17",
+        "@armoriq/sdk": "^0.8.24",
       },
       "devDependencies": {
         "@armoriq/policy-ir": "0.1.9",
@@ -56,16 +56,16 @@
     },
     "packages/evidence": {
       "name": "@armorantigravity/evidence",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@armorantigravity/core": "workspace:*",
         "@armorantigravity/protocol": "workspace:*",
-        "@armoriq/sdk-dev": "^0.8.17",
+        "@armoriq/sdk": "^0.8.24",
       },
     },
     "packages/hook": {
       "name": "@armorantigravity/hook",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@armorantigravity/daemon": "workspace:*",
         "@armorantigravity/protocol": "workspace:*",
@@ -75,7 +75,7 @@
       "name": "@armorantigravity/intent",
       "dependencies": {
         "@armorantigravity/protocol": "workspace:*",
-        "@armoriq/sdk-dev": "^0.8.17",
+        "@armoriq/sdk": "^0.8.24",
       },
       "devDependencies": {
         "@types/bun": "^1.4.3",
@@ -123,7 +123,7 @@
 
     "@armoriq/policy-ir": ["@armoriq/policy-ir@0.1.9", "", { "dependencies": { "yaml": "^2.9.1" } }, "sha512-rCwZm096lzGieXoXi5Wr3hCGA0kWTEcZBtkcOBUptvbIZayUY8/Rr0VXcLPTcWNnHa5684PpGDVHFpybDI1neg=="],
 
-    "@armoriq/sdk-dev": ["@armoriq/sdk-dev@0.8.17", "", { "dependencies": { "@opentelemetry/api": "^1.9.1", "@opentelemetry/core": "^2.10.0", "@opentelemetry/exporter-trace-otlp-http": "^0.221.0", "@opentelemetry/otlp-exporter-base": "^0.221.0", "@opentelemetry/otlp-transformer": "^0.221.0", "@opentelemetry/resources": "^2.10.0", "@opentelemetry/sdk-trace-base": "^2.10.0", "@opentelemetry/sdk-trace-node": "^2.10.0", "axios": "^1.7.0", "js-yaml": "^4.1.1" }, "bin": { "armoriq-dev": "dist/cli/index.js" } }, "sha512-PC9HiUNfL55LpkK2ZzQHoghTnLlLKGCTToom/rbtvUUID25jLJLV9Dbe62QdbP7HKxKNexYmgCksFdS39A7QHQ=="],
+    "@armoriq/sdk": ["@armoriq/sdk@0.8.24", "", { "dependencies": { "@armoriq/policy-ir": "^0.1.2", "@opentelemetry/api": "^1.9.1", "@opentelemetry/core": "^2.10.0", "@opentelemetry/exporter-trace-otlp-http": "^0.221.0", "@opentelemetry/otlp-exporter-base": "^0.221.0", "@opentelemetry/otlp-transformer": "^0.221.0", "@opentelemetry/resources": "^2.10.0", "@opentelemetry/sdk-trace-base": "^2.10.0", "@opentelemetry/sdk-trace-node": "^2.10.0", "axios": "^1.7.0", "js-yaml": "^4.1.1" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.51.0", "openai": ">=4.0.0" }, "optionalPeers": ["@anthropic-ai/sdk", "openai"], "bin": { "armoriq": "dist/cli/index.js" } }, "sha512-vzKT/uU7lJZqGXzz671/Sje59ap0jKPAndmq58C6hGfFk2aRFST++L0w1h2wt+jEG8lzylWDVz1p4Uwejl4sWA=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.4", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-2g1qeHl4BduwDn6L8nkAvDrPUWPMlkQ//a5NhP/zIyaXKMjZNRV+cG9Csu+BiJFf6+68pqzjf4Hi5sJGKHuS1g=="],
 
