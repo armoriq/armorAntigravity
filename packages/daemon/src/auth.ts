@@ -1,5 +1,5 @@
-import { clientHeaders, type ClientIdentity } from "@armoriq/sdk-dev/dist/client_identity.js";
-import { getCredentialsPath, isReloginRequired, loadLoginContext } from "@armoriq/sdk-dev/dist/credentials.js";
+import { clientHeaders, type ClientIdentity } from "@armoriq/sdk/dist/client_identity.js";
+import { getCredentialsPath, isReloginRequired, loadLoginContext } from "@armoriq/sdk/dist/credentials.js";
 import type { Mode } from "@armorantigravity/protocol";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";

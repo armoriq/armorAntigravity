@@ -7,6 +7,16 @@ notes from the matching section, so add the section, with its date, in the relea
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-03
+
+### Changed
+- The CLI and daemon use `@armoriq/sdk` 0.8.24 in place of `@armoriq/sdk-dev` 0.8.17. The two
+  packages are one codebase; `sdk-dev` defaults to staging and ships its CLI as `armoriq-dev`, which
+  left the stable channel built on the staging package. Every SDK call passes the configured backend,
+  so the dev channel still signs in, mints and uploads against staging, and stable against
+  production. Saved logins in `~/.armoriq/credentials.json` carry over unchanged. SDK 0.8.24 accepts
+  the `antigravity-session-title` source, so session titles now upload with token usage.
+
 ## [0.2.2] - 2026-11-30
 
 - Workspace v2 folder rules now cover direct file reads and shell calls that name a file path (#230).
