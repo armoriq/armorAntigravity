@@ -6,9 +6,10 @@ import { login, uploads } from "./support.ts";
 const ROOT = "conv-root-7f3a";
 
 describe("usage client", () => {
-  test("sends titles because the installed SDK accepts the antigravity title source", async () => {
+  test("enables titles when the installed SDK accepts the antigravity title source", async () => {
     const up = uploads(() => null);
     const client = await createUsageClient(login("http://127.0.0.1:9"), up);
+    // The installed SDK now knows the Antigravity title source registered in #43.
     expect(client.titles).toBe(true);
   });
 
