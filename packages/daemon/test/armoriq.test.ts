@@ -250,6 +250,7 @@ test("native hook applies a v2 folder rule to direct reads and shell operands", 
   const mcp = captures.get(35);
   if (!shell || !mcp) throw new Error("missing hook capture");
   const plan = { goal: "Read a public fixture", steps: [{ action: "run_command", description: "read public fixture" }] };
+  await hook({ event: "PreInvocation", stdin: { ...mcp.stdin, invocationNum: 0, initialNumSteps: 0 } });
   const toolCall = { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } };
   expect(await hook({ ...mcp, stdin: { ...mcp.stdin, toolCall } })).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toMatchObject({ text: expect.stringMatching(/^Intent registered/) });
@@ -288,6 +289,7 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
 
   const plan = { goal: "Edit notes", steps: [{ action: "read_file" }, { action: "write_file" }, { action: "edit_file" }] };
   const conversation = agy14("read_file").stdin;
+  await hook({ event: "PreInvocation", stdin: { ...conversation, invocationNum: 0, initialNumSteps: 0 } });
   const register: Capture = { event: "PreToolUse", stdin: { ...conversation, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
@@ -455,6 +457,7 @@ test("a Block workspace: an MCP call the user approves at the prompt runs, and i
   const mcp = r3.get(35)!;
   const mcpResult = r3.get(37)!;
   const plan = { goal: "Echo", steps: [{ action: "mcp_agspike_global_echo" }] };
+  await hook({ event: "PreInvocation", stdin: { ...mcp.stdin, invocationNum: 0, initialNumSteps: 0 } });
   const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
