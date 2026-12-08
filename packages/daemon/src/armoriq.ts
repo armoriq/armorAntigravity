@@ -157,6 +157,8 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
   const runtime: IntentRuntime = createIntentRuntime({
     client: auth.client,
     health: recorder.health,
+    runs: recorder.runs,
+    runToolName: call => mapToolCall(call).tool,
     stateFile: path.join(ctx.paths.dataDir, "intent-state.json"),
     login: () => auth.uploadLogin(),
     mode: () => auth.mode(),
@@ -240,6 +242,11 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     if (!decision) return null;
     const response = toHookResponse(decision);
     onDecision(surface, { conversationId: payload.conversationId, stepIdx: payload.stepIdx, at, call, decision, status: "blocked", response, attribution: BUILTIN_ATTRIBUTION, orgMonitor: false });
+    if (decision.kind === "deny" && decision.code === "backend_unreachable") {
+      const root = runtime.root({ surface, conversationId: payload.conversationId });
+      const runId = root?.ref.conversationId === payload.conversationId ? root.promptId : null;
+      try { recorder.runs.unreachable(runId); } catch { log.error("run bookkeeping failed"); }
+    }
     return response;
   };
 
