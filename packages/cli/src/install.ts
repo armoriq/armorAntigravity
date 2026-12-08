@@ -25,8 +25,8 @@ const HOOK_TIMEOUT = 30;
 const HOOKS_KEY = ["armoriq"];
 const MCP_KEY = ["mcpServers", "armoriq"];
 const SOCKET_WAIT_MS = 10_000;
-// In every version of the rule this installer or dev-install wrote.
-const RULE_MARKER = "ArmorIQ intent enforcement";
+// One of these is in every version of the rule this installer or dev-install wrote.
+const RULE_MARKERS = ["ArmorIQ intent enforcement", "ArmorIQ intent capture"];
 
 export interface Layout {
   readonly home: string;
@@ -183,7 +183,7 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Install
   ensureDir(manifest, path.dirname(l.rulesFile));
   const rulesBefore = existsSync(l.rulesFile) ? readFileSync(l.rulesFile, "utf8") : null;
   if (!manifest.files[l.rulesFile]) {
-    manifest.files[l.rulesFile] = { original: rulesBefore !== null && !rulesBefore.includes(RULE_MARKER) ? rulesBefore : null, written: rules };
+    manifest.files[l.rulesFile] = { original: rulesBefore !== null && !RULE_MARKERS.some(marker => rulesBefore.includes(marker)) ? rulesBefore : null, written: rules };
   }
   if (rulesBefore !== rules) {
     writeAtomic(l.rulesFile, rules);
