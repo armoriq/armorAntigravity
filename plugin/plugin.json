@@ -9,8 +9,18 @@
     "Show my ArmorIQ status and the policy for this workspace",
     "Register an intent plan for the change I am about to make"
   ],
-  "author": { "name": "ArmorIQ", "url": "https://armoriq.ai" },
+  "author": {
+    "name": "ArmorIQ",
+    "url": "https://armoriq.ai"
+  },
   "homepage": "https://armoriq.ai",
   "repository": "https://github.com/armoriq/armorAntigravity",
-  "keywords": ["security", "policy", "audit", "intent", "armoriq"]
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "policy",
+    "audit",
+    "intent",
+    "armoriq"
+  ]
 }
