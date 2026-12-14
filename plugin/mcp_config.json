@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "armoriq": { "command": "sh", "args": ["${PLUGIN_ROOT}/scripts/armorantigravity", "mcp"] }
+  }
+}

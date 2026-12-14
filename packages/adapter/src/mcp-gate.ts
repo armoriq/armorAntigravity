@@ -1,6 +1,6 @@
 import { backendRequest, type BackendAccess, type Fetch } from "./backend-http.ts";
 import type { Log } from "./core-contract.ts";
-import { isRecord } from "./tools.ts";
+import { isOwnMcpServer, isRecord } from "./tools.ts";
 
 export type McpServerStatus = "approved" | "denied" | "pending";
 
@@ -78,7 +78,7 @@ export function createMcpGate(options: McpGateOptions): McpGate {
 
   return {
     check(server) {
-      if (server === options.ownServer) return { kind: "approved" };
+      if (isOwnMcpServer(server, options.ownServer)) return { kind: "approved" };
       const status = statuses.get(server);
       if (status === "approved") return { kind: "approved" };
       if (status === "denied") return { kind: "denied" };

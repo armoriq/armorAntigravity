@@ -200,6 +200,12 @@ export type MapOptions = {
 
 export const DEFAULT_OWN_MCP_SERVER = "armoriq";
 
+export function isOwnMcpServer(server: string, own: string = DEFAULT_OWN_MCP_SERVER): boolean {
+  const part = mcpPart(server);
+  const ours = mcpPart(own);
+  return part === ours || part === `${ours}_${ours}`;
+}
+
 export function mapToolCall(call: ToolCall, options: MapOptions = {}): MappedCall {
   const { name } = call;
   const args = isRecord(call.args) ? call.args : {};
@@ -210,8 +216,7 @@ export function mapToolCall(call: ToolCall, options: MapOptions = {}): MappedCal
 
   const mcp = resolveMcpCall(name, call.args, options.knownMcpServers);
   if (mcp) {
-    const own = mcpPart(options.ownMcpServer ?? DEFAULT_OWN_MCP_SERVER);
-    const tool = mcpPart(mcp.target.server) === own ? mcp.target.tool : mcpToolName(mcp.target);
+    const tool = isOwnMcpServer(mcp.target.server, options.ownMcpServer) ? mcp.target.tool : mcpToolName(mcp.target);
     return { name, tool, category: "mcp", mcp: mcp.target, args: mcp.args };
   }
 
