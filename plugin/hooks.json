@@ -1,0 +1,9 @@
+{
+  "armoriq": {
+    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "./scripts/agd-hook PreToolUse", "timeout": 30 }] }],
+    "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "./scripts/agd-hook PostToolUse", "timeout": 30 }] }],
+    "PreInvocation": [{ "type": "command", "command": "./scripts/agd-hook PreInvocation", "timeout": 30 }],
+    "PostInvocation": [{ "type": "command", "command": "./scripts/agd-hook PostInvocation", "timeout": 30 }],
+    "Stop": [{ "type": "command", "command": "./scripts/agd-hook Stop", "timeout": 30 }]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "armoriq",
+  "displayName": "ArmorIQ",
+  "version": "0.0.0",
+  "description": "Checks every agent tool call against your ArmorIQ workspace policy and intent plan, and records it for audit.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Show my ArmorIQ status and the policy for this workspace",
+    "Register an intent plan for the change I am about to make"
+  ],
+  "author": { "name": "ArmorIQ", "url": "https://armoriq.ai" },
+  "homepage": "https://armoriq.ai",
+  "repository": "https://github.com/armoriq/armorAntigravity",
+  "keywords": ["security", "policy", "audit", "intent", "armoriq"]
+}
