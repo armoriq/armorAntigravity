@@ -48,6 +48,7 @@ export interface Auth {
   orgMonitor(): boolean;
   // Null while logged out or after relogin_required: audit, usage and trace pumps must stay idle.
   uploadLogin(): Login | null;
+  signedInLogin(): Login | null;
   // Call with every backend response a mint, upload or reachability probe gets; it applies the PRD 4a error rules.
   reportStatus(status: number, body: unknown, source: "mint" | "upload" | "probe"): void;
   onChange(listener: (state: AuthState) => void): () => void;
@@ -239,6 +240,7 @@ export function createAuth(log: Log, opts: { env: Env; config: Config; dataDir: 
     orgMode,
     orgMonitor,
     uploadLogin: () => (state.kind === "active" || state.kind === "refused" ? state.login : null),
+    signedInLogin: () => ("login" in state ? state.login : null),
 
     reportStatus(status, body, source) {
       if (!("login" in state)) return;

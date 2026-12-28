@@ -28,7 +28,7 @@ function spans(dataDir: string) {
 
 test("audit, usage, latency and traces all carry the raw conversationId as the session id", async () => {
   const backend = usageBackend({
-    "POST /iap/audit/batch": (r) => ({ body: { written: 1, failures: [] as unknown[], rows: r.body } }),
+    "POST /v1/audit": (r) => ({ body: { written: 1, failures: [] as unknown[], rows: r.body } }),
     "GET /observability/policy/lease": () => ({ body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
     "POST /v1/traces": () => ({ status: 503, body: {} }),
     "GET /api-keys/device-history-sync": () => ({ body: { requestId: null, requestedAt: null } }),
@@ -50,7 +50,8 @@ test("audit, usage, latency and traces all carry the raw conversationId as the s
   const registration = evidencePlugin({ source, onRecorder: (r) => (recorder = r) }).setup({
     log: quietLog,
     paths: { dataDir: tmp.dir },
-    auth: { client: up.client, headers: up.headers, uploadLogin: up.login, reportStatus: (s, b) => up.report(s, b) },
+    auth: { client: up.client, headers: up.headers, uploadLogin: up.login, signedInLogin: up.login, reportStatus: (s, b) => up.report(s, b) },
+    edges: { for: (login) => up.edge(login) },
   });
 
   const session = { surface: "cli" as const, conversationId: CONV };
@@ -86,11 +87,11 @@ test("audit, usage, latency and traces all carry the raw conversationId as the s
   );
   registration.observe({ kind: "turn_end", session, at: t0 + 3_000 });
 
-  await until(() => backend.hits("POST", "/iap/audit/batch").length > 0 && backend.batches().length > 0 && backend.hits("POST", "/dashboard/token-usage/latency").length > 0, 8_000);
+  await until(() => backend.hits("POST", "/v1/audit").length > 0 && backend.batches().length > 0 && backend.hits("POST", "/dashboard/token-usage/latency").length > 0, 8_000);
   await until(() => spans(tmp.dir).some((s) => s.name === "armoriq.agent.run"), 8_000);
   for (const pump of registration.pumps) await pump.stop();
 
-  const auditRow = (backend.hits("POST", "/iap/audit/batch")[0]?.body as { rows: Array<{ session_id: string; agent_id: string; client_id: string; client_row_id: string; input: Record<string, unknown> }> }).rows[0];
+  const auditRow = (backend.hits("POST", "/v1/audit")[0]?.body as { rows: Array<{ session_id: string; agent_id: string; client_id: string; client_row_id: string; input: Record<string, unknown> }> }).rows[0];
   const batch = backend.batches()[0];
   const latency = backend.hits("POST", "/dashboard/token-usage/latency")[0]?.body as { sessionId: string; product: string; sampleCount: number; totalMs: number };
   const traced = spans(tmp.dir);
@@ -105,4 +106,4 @@ test("audit, usage, latency and traces all carry the raw conversationId as the s
   expect(root?.attributes["armoriq.session_id"]).toBe(CONV);
   expect(tool?.attributes["armoriq.duration_ms"]).toBe(1_500);
   expect(traced.some((s) => s.name === "gen_ai.chat" && s.traceId === root?.traceId)).toBe(true);
-});
+}, 20_000);

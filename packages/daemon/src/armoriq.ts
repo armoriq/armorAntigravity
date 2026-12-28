@@ -182,7 +182,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     extra: { at: number; durationMs: number | null; error: string | null; capability: Capability; orgMonitor: boolean },
   ) => {
     const { session, root } = sessions(surface, call.sessionId);
-    const login = auth.uploadLogin();
+    const login = auth.signedInLogin();
     // Logged out is monitor mode: nothing is recorded, so no row can upload later under no user.
     if (!login) return;
     const row = toAuditRow({ call, session, root, status, decision, output: null, ...extra, userId: login.userId || undefined, userEmail: login.email || undefined }, ANTIGRAVITY);
