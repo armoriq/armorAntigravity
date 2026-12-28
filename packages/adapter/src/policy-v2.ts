@@ -1,5 +1,5 @@
 import { evaluate, VERDICT_RANK, type CallInput, type Evaluation, type PolicyDocument, type Verdict } from "@armoriq/policy-ir";
-import { backendRequest, type BackendAccess, type Fetch } from "./backend-http.ts";
+import { bundleStore, type BundleStore, type PluginEdge } from "@armoriq/sdk-next/plugin";
 import type { Log } from "./core-contract.ts";
 import { isRecord } from "./tools.ts";
 
@@ -30,24 +30,26 @@ export type V2Agent = {
 
 export type V2BundleOutcome =
   | { kind: "skipped"; reason: string }
-  | { kind: "applied"; etag: string; policies: number }
+  | { kind: "applied"; policies: number }
   | { kind: "unchanged" }
   | { kind: "failed"; reason: string };
 
 export interface PolicyBundle {
-  // Null until a bundle arrives, and while logged out: v1 and the local file decide alone.
   current(): V2Agent | null;
   agentMissing(): boolean;
   refresh(): Promise<V2BundleOutcome>;
   stop(): void;
 }
 
+export type ReadyEdge = Extract<PluginEdge, { kind: "ready" }>;
+
 export type PolicyBundleOptions = {
-  readonly access: () => BackendAccess | null;
+  readonly edge: () => ReadyEdge | null;
+  readonly dataDir: string;
   readonly log: Log;
   readonly agent?: string;
-  readonly fetch?: Fetch;
   readonly revalidateMs?: number;
+  readonly onOutcome?: (outcome: unknown, edge: ReadyEdge) => void;
 };
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
@@ -103,59 +105,100 @@ export function parseBundleAgent(bundle: unknown, agent: string): V2Agent | null
 export function createPolicyBundle(options: PolicyBundleOptions): PolicyBundle {
   const agent = options.agent ?? V2_AGENT;
   const { log } = options;
-  let cached: { apiKey: string; etag: string; agent: V2Agent | null } | null = null;
+  const stores = new Map<string, BundleStore>();
+  let cached: { loginTag: string; raw: string; agent: V2Agent | null } | null = null;
   let stopped = false;
   let inFlight: Promise<V2BundleOutcome> | null = null;
 
+  const storeFor = (edge: ReadyEdge): BundleStore => {
+    let store = stores.get(edge.loginTag);
+    if (!store) {
+      store = bundleStore(edge, options.dataDir);
+      stores.set(edge.loginTag, store);
+    }
+    return store;
+  };
+
+  const load = (edge: ReadyEdge): "applied" | "same" | "none" | "unusable" => {
+    let read: ReturnType<BundleStore["read"]>;
+    try {
+      read = storeFor(edge).read(agent);
+    } catch (error) {
+      if (cached?.loginTag === edge.loginTag) {
+        log.error("v2 policy bundle on disk is unusable; keeping the bundle in force", { error: String(error) });
+      } else {
+        log.error("v2 policy bundle on disk is unusable; writes are held until a valid bundle arrives", { error: String(error) });
+        cached = { loginTag: edge.loginTag, raw: "", agent: null };
+      }
+      return "unusable";
+    }
+    if (read.status !== "cached") return "none";
+    const raw = JSON.stringify(read.bundle);
+    if (cached?.loginTag === edge.loginTag && cached.raw === raw) return "same";
+    const parsed = parseBundleAgent(read.bundle, agent);
+    cached = { loginTag: edge.loginTag, raw, agent: parsed };
+    log.info("v2 policy bundle applied", { policies: parsed?.policies.map((p) => `${p.targetType}:${p.status}:${p.name}`) ?? [] });
+    return "applied";
+  };
+
+  const current = (): { edge: ReadyEdge; agent: V2Agent | null } | null => {
+    const edge = options.edge();
+    if (!edge) return null;
+    if (cached?.loginTag !== edge.loginTag) {
+      cached = null;
+      load(edge);
+    }
+    return cached ? { edge, agent: cached.agent } : null;
+  };
+
   const pull = async (): Promise<V2BundleOutcome> => {
-    const access = options.access();
-    if (!access) {
+    const edge = options.edge();
+    if (!edge) {
       if (cached?.agent) log.info("logged out; dropping the v2 policy bundle");
       cached = null;
       return { kind: "skipped", reason: "not logged in" };
     }
-    const prior = cached?.apiKey === access.login.apiKey ? cached : null;
-    const res = await backendRequest(access, {
-      method: "GET",
-      path: `/policy/bundles/current?agent=${encodeURIComponent(agent)}`,
-      headers: prior?.etag ? { "If-None-Match": prior.etag } : {},
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    });
-    if (stopped || options.access()?.login.apiKey !== access.login.apiKey) return { kind: "skipped", reason: "login changed" };
-    if (!res.ok) {
-      // A failed pull keeps the last bundle: it never loosens what is enforced.
-      log.warn("v2 policy bundle pull failed; keeping the current bundle", { reason: res.reason });
-      return { kind: "failed", reason: res.reason };
+    let failure: string | null = null;
+    try {
+      await storeFor(edge).revalidate(agent, "background");
+      options.onOutcome?.({ status: 200 }, edge);
+    } catch (error) {
+      options.onOutcome?.(error, edge);
+      failure = error instanceof Error ? error.message : String(error);
     }
-    if (res.status === 304 && prior) return { kind: "unchanged" };
-    if (!isRecord(res.data)) {
-      log.warn("v2 policy bundle rejected; keeping the current bundle");
-      return { kind: "failed", reason: "bundle is not an object" };
+    if (stopped || options.edge()?.loginTag !== edge.loginTag) return { kind: "skipped", reason: "login changed" };
+    if (cached?.loginTag !== edge.loginTag) cached = null;
+    const loaded = load(edge);
+    if (!failure && loaded === "unusable") failure = "the bundle the proxy sent is not usable";
+    if (failure) {
+      log.warn("v2 policy bundle pull failed; keeping the current bundle", { reason: failure });
+      return { kind: "failed", reason: failure };
     }
-    const parsed = parseBundleAgent(res.data, agent);
-    const etag = res.headers.get("etag") ?? "";
-    cached = { apiKey: access.login.apiKey, etag, agent: parsed };
-    log.info("v2 policy bundle applied", { etag, policies: parsed?.policies.map((p) => `${p.targetType}:${p.status}:${p.name}`) ?? [] });
-    return { kind: "applied", etag, policies: parsed?.policies.length ?? 0 };
+    if (!cached) return { kind: "failed", reason: "no bundle" };
+    return loaded === "applied" ? { kind: "applied", policies: cached.agent?.policies.length ?? 0 } : { kind: "unchanged" };
   };
 
-  // A pull overtaken by a login change is retried, so the new key is not left without a bundle until the next tick.
   const pullCurrent = async (): Promise<V2BundleOutcome> => {
     for (;;) {
       const outcome = await pull();
       if (stopped || outcome.kind !== "skipped" || outcome.reason !== "login changed") return outcome;
     }
   };
-  const refresh = (): Promise<V2BundleOutcome> => (inFlight ??= pullCurrent().finally(() => (inFlight = null)));
+  const safely = (): Promise<V2BundleOutcome> =>
+    pullCurrent().catch((error: unknown) => {
+      log.error("v2 policy bundle refresh failed", { error: String(error) });
+      return { kind: "failed", reason: String(error) };
+    });
+  const refresh = (): Promise<V2BundleOutcome> => (inFlight ??= safely().finally(() => (inFlight = null)));
   const timer = setInterval(() => void refresh(), options.revalidateMs ?? BUNDLE_REVALIDATE_MS);
   timer.unref?.();
 
   return {
-    current: () => {
-      const login = options.access()?.login.apiKey;
-      return cached && cached.apiKey === login ? cached.agent : null;
+    current: () => current()?.agent ?? null,
+    agentMissing: () => {
+      const now = current();
+      return now !== null && now.agent === null;
     },
-    agentMissing: () => cached !== null && cached.apiKey === options.access()?.login.apiKey && cached.agent === null,
     refresh,
     stop() {
       stopped = true;
