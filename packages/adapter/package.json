@@ -9,6 +9,7 @@
     "@armorantigravity/core": "workspace:*",
     "@armorantigravity/protocol": "workspace:*",
     "@armoriq/policy-ir": "0.1.9",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "@armoriq/sdk-next": "npm:@armoriq/sdk@^1.1.1"
   }
 }

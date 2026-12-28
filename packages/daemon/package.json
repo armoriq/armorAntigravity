@@ -14,7 +14,8 @@
     "@armorantigravity/evidence": "workspace:*",
     "@armorantigravity/intent": "workspace:*",
     "@armorantigravity/protocol": "workspace:*",
-    "@armoriq/sdk": "^0.8.24"
+    "@armoriq/sdk": "^0.8.24",
+    "@armoriq/sdk-next": "npm:@armoriq/sdk@^1.1.1"
   },
   "devDependencies": {
     "@armoriq/policy-ir": "0.1.9"
