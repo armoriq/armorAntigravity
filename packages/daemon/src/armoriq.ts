@@ -117,11 +117,20 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     const login = auth.uploadLogin();
     return login ? { login, client: `${auth.client.product}/${auth.client.version}` } : null;
   };
+  const currentEdge = () => {
+    const login = auth.uploadLogin();
+    return login ? ctx.edges.for(login) : null;
+  };
+  const noteOutcome = (outcome: unknown, edge: { loginTag: string }) => {
+    const login = auth.uploadLogin();
+    if (login && ctx.edges.for(login)?.loginTag === edge.loginTag) ctx.reachability.note(login, outcome, "probe");
+  };
   const policy = createPolicySource({
     path: path.join(ctx.paths.dataDir, "policy.json"),
     compile: compileAntigravityPolicy,
     defaultSource: DEFAULT_POLICY_SOURCE,
-    access,
+    edge: currentEdge,
+    onOutcome: noteOutcome,
     log,
     onOrgMode: (mode) => {
       const before = auth.mode();
@@ -129,18 +138,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       if (auth.mode() !== before) log.info("workspace mode changed", { mode: mode.mode, notices: mode.notices });
     },
   });
-  const bundle = createPolicyBundle({
-    edge: () => {
-      const login = auth.uploadLogin();
-      return login ? ctx.edges.for(login) : null;
-    },
-    dataDir: ctx.paths.dataDir,
-    log,
-    onOutcome: (outcome, edge) => {
-      const login = auth.uploadLogin();
-      if (login && ctx.edges.for(login)?.loginTag === edge.loginTag) ctx.reachability.note(login, outcome, "probe");
-    },
-  });
+  const bundle = createPolicyBundle({ edge: currentEdge, dataDir: ctx.paths.dataDir, log, onOutcome: noteOutcome });
   const mcpGate = createMcpGate({ access, log, ownServer: DEFAULT_OWN_MCP_SERVER });
   const syncOrg = () => {
     void policy.refresh();
