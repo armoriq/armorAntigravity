@@ -21,6 +21,7 @@ import path from "node:path";
 import { createAuth, type Auth } from "./auth.ts";
 import { readConfig } from "./config.ts";
 import { createEdges } from "./edge.ts";
+import { createReachability } from "./reachability.ts";
 import { acquireInstanceLock } from "./lock.ts";
 import { fileLog, type Log } from "./log.ts";
 import { resolvePaths, type Env, type Paths } from "./paths.ts";
@@ -93,7 +94,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon> {
   let decide: DecisionHandler | null = null;
   let mcpOutcome: McpOutcomeHandler | null = null;
   const observers: EventObserver[] = [];
-  const ctx = { log, paths, auth, edges: createEdges(auth.client, opts.env), sessions };
+  const edges = createEdges(auth.client, opts.env);
+  const reachability = createReachability({ log, dataDir: paths.dataDir, edges, onPosture: (login, posture, source) => auth.applyPosture(login, posture, source) });
+  const ctx = { log, paths, auth, edges, reachability, sessions };
   try {
     for (const plugin of opts.plugins) {
       const reg = await plugin.setup(ctx);

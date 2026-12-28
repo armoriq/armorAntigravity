@@ -71,14 +71,17 @@ export function edgesFor(client = { product: "armorantigravity", version: "0.1.0
   };
 }
 
-export function uploads(current: () => Login | null, edges = edgesFor()): Uploads & { reports: { status: number; body: unknown }[] } {
+export function uploads(current: () => Login | null, edges = edgesFor()): Uploads & { reports: { status: number; body: unknown }[]; outcomes: unknown[] } {
   const reports: { status: number; body: unknown }[] = [];
+  const outcomes: unknown[] = [];
   return {
     client: { product: "armorantigravity", version: "0.1.0" },
     headers: { "X-ArmorIQ-Client": "armorantigravity/0.1.0" },
     login: current,
     rowLogin: current,
     edge: (login) => edges.for(login),
+    outcome: (_login, outcome) => void outcomes.push(outcome),
+    outcomes,
     report: (status, body) => void reports.push({ status, body }),
     reports,
   };

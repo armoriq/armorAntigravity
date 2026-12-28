@@ -63,9 +63,9 @@ function stubBackend() {
       const json = (req.headers.get("content-type") ?? "").includes("json") && text ? JSON.parse(text) : null;
       seen.push({ method: req.method, path: url.pathname, body: json, accepted: health.now === "up" });
       const route = `${req.method} ${url.pathname}`;
-      if (route === "POST /iap/validate-key") {
+      if (route === "POST /v1/account/key") {
         if (health.now === "down") await Bun.sleep(5_000);
-        if (health.now === "unauthorized") return Response.json({ message: "Invalid or expired API key", statusCode: 401 }, { status: 401 });
+        if (health.now === "unauthorized") return Response.json({ code: "key_rejected", message: "Invalid or expired API key" }, { status: 401 });
         return Response.json({ orgId: "org-1", userId: "user-1" });
       }
       if (health.now === "down") return new Response("", { status: 503 });
@@ -341,7 +341,7 @@ test("backend down while signed in: reads run, writes, shell and MCP are blocked
   expect(write.value).toEqual(unreachable);
   expect(write.ms).toBeLessThan(1_500);
   expect(await hook(at(35))).toEqual(unreachable);
-  expect(backend.seen.filter((r) => r.path === "/iap/validate-key")).toHaveLength(1);
+  expect(backend.seen.filter((r) => r.path === "/v1/account/key")).toHaveLength(1);
 
   // The pump tries, gets a 503, and keeps the rows in the outbox across a restart.
   await until(() => backend.seen.some((r) => r.path === "/v1/audit"), 15_000);

@@ -52,6 +52,7 @@ test("audit, usage, latency and traces all carry the raw conversationId as the s
     paths: { dataDir: tmp.dir },
     auth: { client: up.client, headers: up.headers, uploadLogin: up.login, signedInLogin: up.login, reportStatus: (s, b) => up.report(s, b) },
     edges: { for: (login) => up.edge(login) },
+    reachability: { note: (login, outcome) => up.outcome(login, outcome) },
   });
 
   const session = { surface: "cli" as const, conversationId: CONV };

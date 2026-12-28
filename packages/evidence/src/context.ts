@@ -12,6 +12,7 @@ export interface Uploads {
   login(): Login | null;
   rowLogin(): Login | null;
   edge(login: Login): ReadyEdge | null;
+  outcome(login: Login, outcome: unknown): void;
   // Every backend response goes here so the daemon applies one set of 401/403/402 rules.
   report(status: number, body: unknown): void;
 }

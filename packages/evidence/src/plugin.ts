@@ -34,9 +34,11 @@ export type DaemonContextView = {
   readonly paths: { readonly dataDir: string };
   readonly auth: AuthView;
   readonly edges: EdgesView;
+  readonly reachability: OutcomesView;
 };
 
 export type EdgesView = { for(login: Login): ReadyEdge | null };
+export type OutcomesView = { note(login: Login, outcome: unknown, source: "upload"): unknown };
 
 // What the decision plugin hands over: core's Decision for the trace and, when the call is
 // audited, the row built by core's toAuditRow.
@@ -69,13 +71,14 @@ const SETTLE_MS = 1_000;
 
 export const callIdOf = (conversationId: string, stepIdx: number) => `${conversationId}:${stepIdx}`;
 
-export function uploadsFrom(auth: AuthView, edges: EdgesView): Uploads {
+export function uploadsFrom(auth: AuthView, edges: EdgesView, outcomes: OutcomesView): Uploads {
   return {
     client: auth.client,
     headers: auth.headers,
     login: () => auth.uploadLogin(),
     rowLogin: () => auth.signedInLogin(),
     edge: (login) => edges.for(login),
+    outcome: (login, outcome) => void outcomes.note(login, outcome, "upload"),
     report: (status, body) => auth.reportStatus(status, body, "upload"),
   };
 }
@@ -265,7 +268,7 @@ export function evidencePlugin(options: EvidenceOptions & { onRecorder?: (record
   return {
     name: "evidence",
     setup(ctx: DaemonContextView) {
-      const evidence = createEvidence({ dataDir: ctx.paths.dataDir, uploads: uploadsFrom(ctx.auth, ctx.edges), log: ctx.log }, options);
+      const evidence = createEvidence({ dataDir: ctx.paths.dataDir, uploads: uploadsFrom(ctx.auth, ctx.edges, ctx.reachability), log: ctx.log }, options);
       options.onRecorder?.(evidence.recorder);
       evidence.start();
       const { audit, traces, usage, history, latency } = evidence.pumps;

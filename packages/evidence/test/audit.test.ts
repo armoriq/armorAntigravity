@@ -173,6 +173,21 @@ describe("audit pump", () => {
     ]);
   });
 
+  test("each drain's outcome goes to the daemon's posture: a sent batch as ok, a rejected key as the edge's error", async () => {
+    let calls = 0;
+    const edge = await standIn((r) => (++calls === 1 ? { status: 401, body: { code: "key_rejected", message: "Invalid or expired API key" } } : accept(r)));
+    const tmp = tempDir();
+    cleanups.push(tmp.cleanup);
+    const up = uploads(() => login(edge.url));
+    const pump = createAuditPump({ dataDir: tmp.dir, uploads: up, log: quietLog, timing: FAST });
+    pump.enqueue(row(1));
+    pump.start();
+    await until(() => (pump.kick(), up.outcomes.length >= 2));
+    await pump.stop();
+    expect((up.outcomes[0] as Error).name).toBe("KeyRejectedError");
+    expect(up.outcomes[1]).toEqual({ status: 200 });
+  });
+
   test("a row over the queue's line cap is cut down and sent, not dropped", async () => {
     const { pump, sent } = await setup();
     const big = row(1, { tool: "write_to_file", action: "write_to_file", input: { TargetFile: "/Users/dev/repo/src/app.ts", CodeContent: "x".repeat(2_000), Instruction: "y".repeat(400) }, output: { result: "z".repeat(2_000) } });
