@@ -25,3 +25,17 @@ test("one edge per login, aimed at the proxy the daemon's env names", async () =
 test("no key on disk gives no edge", () => {
   expect(createEdges(client, {}).for({ backend: "https://api.armoriq.ai", apiKey: "" })).toBeNull();
 });
+
+test("an edge the SDK refuses to build is reported as a problem, not as signed out", () => {
+  const edges = createEdges(client, {});
+  const login = { backend: "https://api.armoriq.ai", apiKey: "ak_test_1" };
+  const previous = process.env.PROXY_ENDPOINT;
+  process.env.PROXY_ENDPOINT = "https://old-name.invalid";
+  try {
+    expect(edges.for(login)).toBeNull();
+    expect(edges.problem(login)).toContain("ARMORIQ_PROXY_URL");
+  } finally {
+    if (previous === undefined) delete process.env.PROXY_ENDPOINT;
+    else process.env.PROXY_ENDPOINT = previous;
+  }
+});

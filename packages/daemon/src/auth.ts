@@ -1,6 +1,7 @@
 import { clientHeaders, type ClientIdentity } from "@armoriq/sdk/dist/client_identity.js";
 import { getCredentialsPath, isReloginRequired, loadLoginContext } from "@armoriq/sdk/dist/credentials.js";
 import type { Mode } from "@armorantigravity/protocol";
+import type { Posture } from "@armoriq/sdk-next/plugin";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { hostname } from "node:os";
@@ -51,6 +52,7 @@ export interface Auth {
   signedInLogin(): Login | null;
   // Call with every backend response a mint, upload or reachability probe gets; it applies the PRD 4a error rules.
   reportStatus(status: number, body: unknown, source: "mint" | "upload" | "probe"): void;
+  applyPosture(login: Login, posture: Posture, source: "probe" | "upload"): void;
   onChange(listener: (state: AuthState) => void): () => void;
   stop(): void;
 }
@@ -250,6 +252,14 @@ export function createAuth(log: Log, opts: { env: Env; config: Config; dataDir: 
       if (status === 401) set({ kind: "local_only", login: state.login });
       else if (status === 402 && source === "mint") set({ kind: "refused", login: state.login, code: "billing_blocked" });
       else if (status >= 200 && status < 300 && (state.kind === "local_only" || (state.kind === "refused" && source === "mint"))) set({ kind: "active", login: state.login });
+    },
+
+    applyPosture(login, posture, source) {
+      if (!("login" in state) || loginBinding(state.login) !== loginBinding(login)) return;
+      if (posture.kind === "relogin_required") return markRelogin(state.login);
+      if (source === "upload" || state.kind === "relogin_required") return;
+      if (posture.kind === "key_rejected") set({ kind: "local_only", login: state.login });
+      else if (posture.kind === "ok" && state.kind === "local_only") set({ kind: "active", login: state.login });
     },
 
     onChange(listener) {

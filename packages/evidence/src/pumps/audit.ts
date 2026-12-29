@@ -74,13 +74,15 @@ export function createAuditPump(deps: EvidenceDeps & { timing?: Partial<PumpTimi
     while (!stopped) {
       if (Date.now() < blockedUntil) return;
       again = false;
-      const queue = queueOf(uploads.login());
-      if (!queue) return;
+      const login = uploads.login();
+      const queue = queueOf(login);
+      if (!login || !queue) return;
       migrateOnce(queue);
       let result: Awaited<ReturnType<AuditQueue["drainOnce"]>>;
       try {
         result = await queue.drainOnce();
       } catch (error) {
+        uploads.outcome(login, error);
         backoff(retryAfterOf(error));
         log.warn("audit send failed, backing off", { reason: String(error), untilMs: blockedUntil - Date.now() });
         return;
@@ -94,6 +96,7 @@ export function createAuditPump(deps: EvidenceDeps & { timing?: Partial<PumpTimi
         if (result.status === "idle" && again) continue;
         return;
       }
+      uploads.outcome(login, { status: 200 });
       failures = 0;
       if (result.quarantined) log.warn("audit rows quarantined", { count: result.quarantined });
       if (result.requeued) return;

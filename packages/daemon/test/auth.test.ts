@@ -205,3 +205,36 @@ test("a mode confirmed under another login is not taken as confirmed for this on
 test("signed out has nothing to fail closed on", () => {
   expect(start({}, { ARMORIQ_ORG_MODE: "" }).failClosed()).toBeNull();
 });
+
+test("posture: a rejected key from the probe blocks until an ok posture; an upload's rejected key changes nothing", () => {
+  save(STAGING, "armorantigravity", "ak_1");
+  const a = start();
+  const login = a.uploadLogin();
+  if (!login) throw new Error("not signed in");
+  a.applyPosture(login, { kind: "key_rejected" }, "upload");
+  expect(a.state().kind).toBe("active");
+  a.applyPosture(login, { kind: "unreachable", since: 1 }, "probe");
+  expect(a.state().kind).toBe("active");
+  a.applyPosture(login, { kind: "key_rejected" }, "probe");
+  expect(a.state().kind).toBe("local_only");
+  expect(a.failClosed()).toMatchObject({ code: "login_rejected" });
+  a.applyPosture(login, { kind: "ok" }, "upload");
+  expect(a.state().kind).toBe("local_only");
+  a.applyPosture(login, { kind: "ok" }, "probe");
+  expect(a.state().kind).toBe("active");
+});
+
+test("posture: relogin_required from any source writes the marker and pauses uploads; another login's posture is ignored", () => {
+  save(STAGING, "armorantigravity", "ak_1");
+  const a = start();
+  const login = a.uploadLogin();
+  if (!login) throw new Error("not signed in");
+  a.applyPosture({ ...login, apiKey: "ak_other" }, { kind: "relogin_required" }, "upload");
+  expect(a.state().kind).toBe("active");
+  a.applyPosture(login, { kind: "relogin_required" }, "upload");
+  expect(a.state().kind).toBe("relogin_required");
+  expect(a.uploadLogin()).toBeNull();
+  expect(readdirSync(dataDir()).some((f) => f.startsWith("relogin-required-"))).toBe(true);
+  a.applyPosture(login, { kind: "ok" }, "probe");
+  expect(a.state().kind).toBe("relogin_required");
+});

@@ -40,7 +40,7 @@ import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
 import { loginBinding, type AuthState, type FailClosed } from "./auth.ts";
 import { createHoldResolver, type SignedPlan } from "./hold.ts";
-import { createReachability, type Reachability } from "./reachability.ts";
+import type { Reachability } from "./reachability.ts";
 import { APP_DATA_DIRS } from "./surface.ts";
 
 const MAX_OPEN_CALLS = 10_000;
@@ -104,22 +104,10 @@ export function armoriqPlugins(): readonly DaemonPlugin[] {
       name: "guard",
       setup(ctx) {
         if (!recorder) throw new Error("the evidence plugin must be set up before the guard");
-        return guardRegistration(ctx, recorder, defaultReachability(ctx));
+        return guardRegistration(ctx, recorder, ctx.reachability);
       },
     },
   ];
-}
-
-function defaultReachability({ log, auth }: DaemonContext): Reachability {
-  return createReachability({
-    log,
-    headers: auth.headers,
-    // A probe still in flight when the key changed must not decide the new key's state.
-    onResponse: (probed, status, body) => {
-      const state = auth.state();
-      if ("login" in state && loginBinding(state.login) === loginBinding(probed)) auth.reportStatus(status, body, "probe");
-    },
-  });
 }
 
 function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reachability: Reachability): PluginRegistration {
