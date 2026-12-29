@@ -1,11 +1,12 @@
 import type { AuditRow, Login } from "@armorantigravity/core";
 import { startStandIn, type StandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-next/plugin/testing";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { attribute } from "../src/attribution.ts";
 import { retryAfterMs } from "../src/io/http.ts";
 import { fitRow, ROW_BYTES } from "../src/io/fit-row.ts";
+import { migrateAuditOutbox } from "../src/io/outbox-migration.ts";
 import { BATCH_ROWS, createAuditPump } from "../src/pumps/audit.ts";
 import { edgesFor, login, quietLog, tempDir, until, uploads } from "./support.ts";
 
@@ -239,6 +240,72 @@ describe("audit attribution", () => {
     const stamped = attribute(row(1, { agent_id: "opencode", client_id: "armoropencode" }), "app");
     expect(stamped).toMatchObject({ session_id: "conv-raw-id", agent_id: "antigravity", client_id: "armorantigravity" });
     expect(stamped.input).toEqual({ CommandLine: "echo 1", _antigravity_surface: "app" });
+  });
+});
+
+describe("old outbox migration", () => {
+  test("rows the old outbox still held are sent once, with their ids, under the login that opens the queue; acked rows are not", async () => {
+    const { createOutbox } = await import("@armorantigravity/core");
+    const edge = await standIn();
+    const tmp = tempDir();
+    cleanups.push(tmp.cleanup);
+    const old = createOutbox<AuditRow & { client_row_id: string }>(tmp.dir, "audit", quietLog);
+    old.enqueue({ ...row(1), client_row_id: "11111111-1111-4111-8111-111111111111" });
+    await old.drain(async () => ({ ok: true, rejected: [] }), 10);
+    old.enqueue({ ...row(2), client_row_id: "22222222-2222-4222-8222-222222222222" });
+    old.enqueue({ ...row(3), client_row_id: "33333333-3333-4333-8333-333333333333" });
+    await old.persist();
+    const outboxDir = path.join(tmp.dir, "outbox", "audit");
+    expect(readdirSync(outboxDir).some((f) => f.endsWith(".jsonl"))).toBe(true);
+
+    const pump = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(edge.url)), log: quietLog, timing: FAST });
+    pump.start();
+    await until(() => edge.sent().flat().length >= 2);
+    await pump.stop();
+    expect(edge.sent().flat().map((r) => [r.client_row_id, r.input])).toEqual([
+      ["22222222-2222-4222-8222-222222222222", { CommandLine: "echo 2" }],
+      ["33333333-3333-4333-8333-333333333333", { CommandLine: "echo 3" }],
+    ]);
+    expect(readdirSync(outboxDir).filter((f) => f.endsWith(".jsonl"))).toEqual([]);
+
+    const again = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(edge.url)), log: quietLog, timing: { ...FAST, stopBudgetMs: 300 } });
+    again.start();
+    await Bun.sleep(200);
+    await again.stop();
+    expect(edge.sent().flat()).toHaveLength(2);
+  });
+
+  test("a row the queue refuses stays in the old file for the next start; the rows that moved are not moved again", async () => {
+    const { createOutbox } = await import("@armorantigravity/core");
+    const tmp = tempDir();
+    cleanups.push(tmp.cleanup);
+    const old = createOutbox<AuditRow & { client_row_id: string }>(tmp.dir, "audit", quietLog);
+    for (const n of [5, 6, 7]) old.enqueue({ ...row(n), client_row_id: `${n}${n}${n}${n}${n}${n}${n}${n}-${n}${n}${n}${n}-4${n}${n}${n}-8${n}${n}${n}-${String(n).repeat(12)}` });
+    await old.persist();
+    const first: number[] = [];
+    migrateAuditOutbox(tmp.dir, (r) => {
+      if (r.input.CommandLine === "echo 6") throw new Error("ENOSPC");
+      first.push(Number(String(r.input.CommandLine).slice(5)));
+    }, quietLog);
+    expect(first).toEqual([5, 7]);
+    const second: Array<[number, string | undefined]> = [];
+    migrateAuditOutbox(tmp.dir, (r) => void second.push([Number(String(r.input.CommandLine).slice(5)), r.client_row_id]), quietLog);
+    expect(second).toEqual([[6, "66666666-6666-4666-8666-666666666666"]]);
+    expect(readdirSync(path.join(tmp.dir, "outbox", "audit")).filter((f) => f.endsWith(".jsonl"))).toEqual([]);
+  });
+
+  test("while logged out the old outbox is left in place", async () => {
+    const { createOutbox } = await import("@armorantigravity/core");
+    const tmp = tempDir();
+    cleanups.push(tmp.cleanup);
+    const old = createOutbox<AuditRow & { client_row_id: string }>(tmp.dir, "audit", quietLog);
+    old.enqueue({ ...row(4), client_row_id: "44444444-4444-4444-8444-444444444444" });
+    await old.persist();
+    const pump = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => null), log: quietLog, timing: { ...FAST, stopBudgetMs: 200 } });
+    pump.start();
+    await Bun.sleep(100);
+    await pump.stop();
+    expect(readdirSync(path.join(tmp.dir, "outbox", "audit")).filter((f) => f.endsWith(".jsonl"))).toHaveLength(1);
   });
 });
 

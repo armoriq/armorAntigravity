@@ -3,6 +3,7 @@ import { auditQueue, type AuditQueue } from "@armoriq/sdk-next/plugin";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { EvidenceDeps, ReadyEdge } from "../context.ts";
 import { fitRow } from "../io/fit-row.ts";
+import { migrateAuditOutbox } from "../io/outbox-migration.ts";
 
 export interface AuditPump {
   readonly name: "audit";
@@ -32,6 +33,7 @@ export function createAuditPump(deps: EvidenceDeps & { timing?: Partial<PumpTimi
   let stopped = false;
   let failures = 0;
   let blockedUntil = 0;
+  let migrated = false;
 
   function queueFor(edge: ReadyEdge): AuditQueue {
     let queue = queues.get(edge.loginTag);
@@ -47,6 +49,20 @@ export function createAuditPump(deps: EvidenceDeps & { timing?: Partial<PumpTimi
     return edge ? queueFor(edge) : null;
   }
 
+  function migrateOnce(queue: AuditQueue): void {
+    if (migrated) return;
+    migrated = true;
+    try {
+      migrateAuditOutbox(dataDir, (row) => {
+        const fitted = fitRow(row);
+        if (!fitted) throw new Error("row does not fit the audit queue's line cap");
+        queue.append(fitted);
+      }, log);
+    } catch (error) {
+      log.error("old audit outbox not moved", { error: String(error) });
+    }
+  }
+
   function backoff(retryAfterMs: number | undefined): void {
     failures += 1;
     const ceiling = Math.min(timing.maxBackoffMs, timing.minBackoffMs * 2 ** (failures - 1));
@@ -60,6 +76,7 @@ export function createAuditPump(deps: EvidenceDeps & { timing?: Partial<PumpTimi
       again = false;
       const queue = queueOf(uploads.login());
       if (!queue) return;
+      migrateOnce(queue);
       let result: Awaited<ReturnType<AuditQueue["drainOnce"]>>;
       try {
         result = await queue.drainOnce();
