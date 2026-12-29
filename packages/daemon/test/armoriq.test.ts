@@ -70,11 +70,11 @@ function stubBackend() {
       }
       if (health.now === "down") return new Response("", { status: 503 });
       if (route === "GET /v1/policy/bundle") return Response.json(bundle.now, { headers: { ETag: `"${Bun.hash(JSON.stringify(bundle.now))}"` } });
-      if (route === "GET /policies/profiles/active" && profile.failing) {
+      if (route === "GET /v1/policy/profiles/active" && profile.failing) {
         await Bun.sleep(profile.delayMs);
         return new Response("", { status: 500 });
       }
-      if (route === "GET /policies/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
+      if (route === "GET /v1/policy/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
       // The fields the SDK's getIntentToken reads from conmap's /iap/sdk/token.
       if (route === "POST /iap/sdk/token") {
         return Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", token: { expires_at: Date.now() / 1000 + 3600, signature: "sig" }, jwt_token: "jwt", policy_validation: { validated: false } });
@@ -150,7 +150,7 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
 
   daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
-  await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("enforce");
 
@@ -280,7 +280,7 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
   daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
-  await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
 
   expect(await hook(agy14("read_file"))).toEqual({ decision: "allow" });
@@ -306,7 +306,7 @@ async function signedInDaemon(): Promise<RunningDaemon> {
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
   const started = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
-  await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
   return started;
 }
@@ -508,7 +508,7 @@ test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG
 
   backend.mode.now = "shadow";
   daemon = await startDaemon({ env: { ARMORIQ_ORG_MODE: "enforce", ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
-  await until(() => backend.seen.filter((r) => r.path === "/policies/profiles/active").length >= 3);
+  await until(() => backend.seen.filter((r) => r.path === "/v1/policy/profiles/active").length >= 3);
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("enforce");
 }, 60_000);

@@ -32,7 +32,7 @@ function setup(opts: { policy?: unknown; decide?: DecideFn; gate?: McpGate; bund
   const path = join(dir, "policy.json");
   if (opts.policy !== undefined) writeFileSync(path, JSON.stringify(opts.policy));
   const log = memoryLog();
-  const policy = createPolicySource({ path, compile: compileAntigravityPolicy, defaultSource: DEFAULT_POLICY_SOURCE, access: () => null, log });
+  const policy = createPolicySource({ path, compile: compileAntigravityPolicy, defaultSource: DEFAULT_POLICY_SOURCE, edge: () => null, log });
   cleanups.push(() => {
     policy.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -209,7 +209,7 @@ describe("MCP server gate (#19)", () => {
 
   test("a permit for one server does not approve another that folds to the same name", () => {
     const log = memoryLog();
-    const policy = createPolicySource({ path: "/nonexistent/policy.json", compile: compileAntigravityPolicy, defaultSource: rule("gh", "permit", "mcp_github_create_issue"), access: () => null, log });
+    const policy = createPolicySource({ path: "/nonexistent/policy.json", compile: compileAntigravityPolicy, defaultSource: rule("gh", "permit", "mcp_github_create_issue"), edge: () => null, log });
     cleanups.push(() => policy.stop());
     const handle = createDecisionHandler({
       decide: decideWith(),

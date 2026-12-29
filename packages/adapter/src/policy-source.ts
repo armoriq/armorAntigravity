@@ -1,7 +1,8 @@
 import { readFileSync, statSync, type Stats } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { backendRequest, type BackendAccess, type Fetch } from "./backend-http.ts";
+import { ROUTES } from "@armoriq/sdk-next/plugin";
 import type { CompiledPolicy, CompileResult, Log } from "./core-contract.ts";
+import type { ReadyEdge } from "./policy-v2.ts";
 import { isRecord } from "./tools.ts";
 
 export type PolicyOrigin = "backend" | "file" | "default" | "fail_closed";
@@ -36,10 +37,9 @@ export type PolicySourceOptions = {
   readonly compile: (raw: unknown) => CompileResult;
   // Used when the file is missing: the core's DEFAULT_POLICY_SOURCE.
   readonly defaultSource: unknown;
-  // Null while logged out, which drops the org policy (monitor mode).
-  readonly access: () => BackendAccess | null;
+  readonly edge: () => ReadyEdge | null;
+  readonly onOutcome?: (outcome: unknown, edge: ReadyEdge) => void;
   readonly log: Log;
-  readonly fetch?: Fetch;
   readonly pollMs?: number;
   readonly refreshMs?: number;
   readonly onOrgMode?: (mode: OrgMode) => void;
@@ -92,6 +92,7 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
   const fallback = mustCompile(options.defaultSource);
   let local: ActivePolicy;
   let remote: ActivePolicy | null = null;
+  let remoteTag: string | null = null;
 
   // The baseline is taken before the read, so an edit racing setup shows up
   // as a change on the first poll instead of being folded into the baseline.
@@ -157,22 +158,26 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
   let inFlight: Promise<RefreshOutcome> | null = null;
 
   const pull = async (): Promise<RefreshOutcome> => {
-    const access = options.access();
-    if (!access) {
+    const edge = options.edge();
+    if (!edge) {
       if (remote) log.info("logged out; dropping the org policy");
       remote = null;
       return { kind: "skipped", reason: "not logged in" };
     }
-    const res = await backendRequest(access, {
-      method: "GET",
-      path: "/policies/profiles/active",
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    });
-    // A pull that finishes after logout or a key change must not install the old org's policy.
-    if (stopped || options.access()?.login.apiKey !== access.login.apiKey) return { kind: "skipped", reason: "login changed" };
-    if (!res.ok) {
-      log.warn("org policy pull failed; keeping the current policy", { reason: res.reason });
-      return { kind: "failed", reason: res.reason };
+    let res: { status: number; data: unknown } | null = null;
+    let reason = "";
+    try {
+      res = await edge.request(ROUTES.profilesActive, "background");
+      options.onOutcome?.(res, edge);
+    } catch (error) {
+      options.onOutcome?.(error, edge);
+      reason = error instanceof Error ? error.message : String(error);
+    }
+    if (stopped || options.edge()?.loginTag !== edge.loginTag) return { kind: "skipped", reason: "login changed" };
+    if (!res || res.status < 200 || res.status >= 300) {
+      const why = res ? `HTTP ${res.status}` : reason;
+      log.warn("org policy pull failed; keeping the current policy", { reason: why });
+      return { kind: "failed", reason: why };
     }
     const body = isRecord(res.data) ? res.data : {};
     options.onOrgMode?.({ mode: body.enforcementMode === "shadow" ? "shadow" : "enforce", notices: body.monitorNotices === true });
@@ -188,23 +193,30 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
       log.warn("org policy rejected; keeping the current policy", { error: compiled.error, version });
       return { kind: "failed", reason: `invalid org policy: ${compiled.error}` };
     }
-    if (remote && remote.policy.hash === compiled.policy.hash && remote.policy.intentRequired === compiled.policy.intentRequired) {
+    if (remote && remoteTag === edge.loginTag && remote.policy.hash === compiled.policy.hash && remote.policy.intentRequired === compiled.policy.intentRequired) {
       remote = { ...remote, backendVersion: version };
       return { kind: "unchanged", version };
     }
     remote = { policy: compiled.policy, origin: "backend", backendVersion: version };
+    remoteTag = edge.loginTag;
     log.info("org policy applied", { version, hash: compiled.policy.hash });
     return { kind: "applied", version, hash: compiled.policy.hash };
   };
 
   const pollTimer = setInterval(() => void poll(), options.pollMs ?? 500);
   pollTimer.unref?.();
-  const refresh = (): Promise<RefreshOutcome> => (inFlight ??= pull().finally(() => (inFlight = null)));
+  const pullCurrent = async (): Promise<RefreshOutcome> => {
+    for (;;) {
+      const outcome = await pull();
+      if (stopped || outcome.kind !== "skipped" || outcome.reason !== "login changed") return outcome;
+    }
+  };
+  const refresh = (): Promise<RefreshOutcome> => (inFlight ??= pullCurrent().finally(() => (inFlight = null)));
   const refreshTimer = setInterval(() => void refresh(), options.refreshMs ?? 5 * 60_000);
   refreshTimer.unref?.();
 
   return {
-    current: () => remote ?? local,
+    current: () => (remote && remoteTag === options.edge()?.loginTag ? remote : local),
     refresh,
     stop() {
       stopped = true;
