@@ -1,12 +1,13 @@
-import type { AuditRow } from "@armorantigravity/core";
+import type { AuditRow, Login } from "@armorantigravity/core";
+import { startStandIn, type StandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-next/plugin/testing";
 import { afterEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { attribute } from "../src/attribution.ts";
-import { parseFailures } from "../src/io/backend-audit.ts";
 import { retryAfterMs } from "../src/io/http.ts";
-import { createAuditPump } from "../src/pumps/audit.ts";
-import { login, quietLog, stubBackend, tempDir, until, uploads, type Handler } from "./support.ts";
+import { fitRow, ROW_BYTES } from "../src/io/fit-row.ts";
+import { BATCH_ROWS, createAuditPump } from "../src/pumps/audit.ts";
+import { edgesFor, login, quietLog, tempDir, until, uploads } from "./support.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FAST = { intervalMs: 60_000, minBackoffMs: 10, maxBackoffMs: 50, stopBudgetMs: 2_000 };
@@ -26,88 +27,78 @@ function row(n: number, overrides: Partial<AuditRow> = {}): AuditRow {
   };
 }
 
-type Rows = { rows: Array<AuditRow & { client_row_id: string }> };
-const rowsOf = (body: unknown): Rows["rows"] => (body as Rows).rows;
+type SentRow = AuditRow & { client_row_id: string };
+const rowsOf = (r: StandInRequest): SentRow[] => (r.body as { rows: SentRow[] }).rows;
+const accept = (r: StandInRequest): StandInAnswer => ({ status: 200, body: { written: rowsOf(r).length, failures: [] } });
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  for (const c of cleanups.splice(0)) c();
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-function setup(handler: Handler, timing: Partial<typeof FAST> = {}) {
-  const backend = stubBackend({ "POST /iap/audit/batch": handler });
+async function standIn(reply: (r: StandInRequest) => StandInAnswer = accept): Promise<StandIn & { sent: () => SentRow[][] }> {
+  const s = await startStandIn();
+  s.answer("audit", reply);
+  cleanups.push(() => s.close());
+  return Object.assign(s, { sent: () => s.requests.filter((r) => r.route === "audit").map(rowsOf) });
+}
+
+async function setup(reply?: (r: StandInRequest) => StandInAnswer, timing: Partial<typeof FAST> = {}) {
+  const edge = await standIn(reply);
   const tmp = tempDir();
-  cleanups.push(backend.stop, tmp.cleanup);
-  const up = uploads(() => login(backend.url));
-  const pump = createAuditPump({ dataDir: tmp.dir, uploads: up, log: quietLog, timing: { ...FAST, ...timing } });
-  return { backend, tmp, up, pump, sent: () => backend.hits("POST", "/iap/audit/batch").map((r) => rowsOf(r.body)) };
+  cleanups.push(tmp.cleanup);
+  const pump = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(edge.url)), log: quietLog, timing: { ...FAST, ...timing } });
+  return { edge, tmp, pump, sent: edge.sent };
 }
 
 describe("audit pump", () => {
-  test("every row carries one client_row_id that survives a resend", async () => {
+  test("rows go through the SDK transport to the edge's audit route, each with one client_row_id kept on resend", async () => {
     let calls = 0;
-    const { pump, sent } = setup(() => (++calls === 1 ? { status: 503, body: { message: "down" } } : { body: { written: 2, failures: [] } }));
+    const { pump, sent, edge } = await setup((r) => (++calls === 1 ? { status: 401, body: {} } : accept(r)));
     pump.enqueue(row(1));
     pump.enqueue(row(2));
     pump.start();
     await until(() => (pump.kick(), sent().length >= 2));
     await pump.stop();
     const [first, second] = sent();
+    expect(edge.requests.every((r) => r.route === "audit" && r.path === "/v1/audit")).toBe(true);
     expect(first?.map((r) => r.client_row_id).every((id) => UUID.test(id))).toBe(true);
-    expect(second?.map((r) => r.client_row_id)).toEqual(first?.map((r) => r.client_row_id) ?? []);
     expect(new Set(first?.map((r) => r.client_row_id)).size).toBe(2);
+    expect(second?.map((r) => r.client_row_id)).toEqual(first?.map((r) => r.client_row_id) ?? []);
   });
 
-  test("a backend that defers part of every batch gets smaller batches, and no row is dead-lettered", async () => {
-    const { pump, sent, tmp } = setup(({ body }) => {
-      const rows = rowsOf(body);
-      const failures = rows.slice(50).map((_, i) => ({ index: 50 + i, error: `batch budget exhausted after 10001ms; row deferred for retry` }));
-      return { body: { written: rows.length - failures.length, failures } };
-    });
-    for (let n = 0; n < 400; n++) pump.enqueue(row(n));
-    pump.start();
-    await until(() => (pump.kick(), sent().reduce((n, b) => n + Math.min(b.length, 50), 0) >= 400), 8_000);
-    await pump.stop();
-    expect(sent()[1]?.length).toBe(50);
-    expect(() => readdirSync(path.join(tmp.dir, "outbox", "audit", "dead"))).toThrow();
-  });
-
-  test("an invalid row is dead-lettered, a deferred row is retried, accepted rows are not resent", async () => {
-    let calls = 0;
-    const { pump, sent, tmp } = setup(({ body }) => {
-      calls += 1;
-      if (calls === 1) return { body: { written: 1, failures: [{ index: 0, error: "invalid row: action must be a string" }, { index: 2, error: "batch budget exhausted after 10012ms; row deferred for retry" }] } };
-      return { body: { written: rowsOf(body).length, failures: [] } };
+  test("a deferred row goes back on the queue and is not resent in the same cycle", async () => {
+    const { pump, sent } = await setup((r) => {
+      const rows = rowsOf(r);
+      return { status: 200, body: { written: rows.length - 1, failures: [{ index: rows.length - 1, error: "batch budget exhausted after 10001ms; row deferred for retry" }] } };
     });
     for (const n of [1, 2, 3]) pump.enqueue(row(n));
     pump.start();
     await until(() => sent().length >= 1);
+    await Bun.sleep(300);
+    expect(sent()).toHaveLength(1);
     pump.kick();
     await until(() => sent().length >= 2);
+    expect(sent()[1]?.map((r) => r.input)).toEqual([{ CommandLine: "echo 3" }]);
     await pump.stop();
-    const [first, second] = sent();
-    expect(first?.length).toBe(3);
-    expect(second?.map((r) => r.input)).toEqual([{ CommandLine: "echo 3" }]);
-    expect(second?.[0]?.client_row_id).toBe(first?.[2]?.client_row_id ?? "");
-    const deadDir = path.join(tmp.dir, "outbox", "audit", "dead");
-    const dead = readdirSync(deadDir).map((f) => readFileSync(path.join(deadDir, f), "utf8")).join("");
-    expect(dead).toContain("invalid row: action must be a string");
-    expect(dead).toContain("echo 1");
   });
 
-  test("a 2xx without a failures list is a failed send", async () => {
+  test("an invalid row is quarantined in the login's queue and not resent", async () => {
     let calls = 0;
-    const { pump, sent } = setup(() => (++calls === 1 ? { body: { ok: true } } : { body: { written: 1, failures: [] } }));
+    const { pump, sent, tmp, edge } = await setup((r) => (++calls === 1 ? { status: 200, body: { written: 1, failures: [{ index: 0, error: "invalid row: action must be a string" }] } } : accept(r)));
     pump.enqueue(row(1));
-    pump.start();
-    await until(() => (pump.kick(), sent().length >= 2));
+    pump.enqueue(row(2));
     await pump.stop();
-    expect(sent()[1]?.[0]?.client_row_id).toBe(sent()[0]?.[0]?.client_row_id ?? "");
+    expect(sent()).toHaveLength(1);
+    const tag = uploads(() => null).edge(login(edge.url))?.loginTag ?? "";
+    const quarantine = readFileSync(path.join(tmp.dir, "audit", tag, "quarantine.jsonl"), "utf8");
+    expect(quarantine).toContain("invalid row: action must be a string");
+    expect(quarantine).toContain("echo 1");
   });
 
-  test("Retry-After holds the next send back", async () => {
+  test("a held send waits for the edge's Retry-After", async () => {
     let calls = 0;
-    const { pump, sent } = setup(() => (++calls === 1 ? { status: 429, headers: { "Retry-After": "1" }, body: {} } : { body: { written: 1, failures: [] } }), { maxBackoffMs: 5_000 });
+    const { pump, sent } = await setup((r) => (++calls === 1 ? { status: 429, headers: { "Retry-After": "1" }, body: {} } : accept(r)), { maxBackoffMs: 5_000 });
     pump.enqueue(row(1));
     pump.start();
     await until(() => sent().length >= 1);
@@ -116,69 +107,126 @@ describe("audit pump", () => {
       pump.kick();
       await Bun.sleep(50);
     }
-    expect(sent().length).toBe(1);
+    expect(sent()).toHaveLength(1);
     await until(() => (pump.kick(), sent().length >= 2), 3_000);
     expect(Date.now() - firstAt).toBeGreaterThanOrEqual(900);
     await pump.stop();
   });
 
-  test("a 413 halves the batch and the rest still goes out", async () => {
-    const { pump, sent } = setup(({ body }) => (rowsOf(body).length > 2 ? { status: 413, body: {} } : { body: { written: rowsOf(body).length, failures: [] } }));
-    for (const n of [1, 2, 3, 4, 5]) pump.enqueue(row(n));
-    pump.start();
-    await until(() => sent().filter((b) => b.length <= 2).flat().length >= 5);
-    await pump.stop();
-    const delivered = sent().filter((b) => b.length <= 2).flat().map((r) => r.input);
-    expect(delivered).toHaveLength(5);
-  });
-
   test("stop() sends what is queued before exiting", async () => {
-    const { pump, sent } = setup(() => ({ body: { written: 1, failures: [] } }));
+    const { pump, sent } = await setup();
     pump.enqueue(row(7));
     await pump.stop();
     expect(sent().flat().map((r) => r.input)).toEqual([{ CommandLine: "echo 7" }]);
   });
 
-  test("rows queued while the backend is down are adopted and sent by the next daemon", async () => {
+  test("rows queued while the edge refuses them are sent by the next daemon with the same ids", async () => {
+    let down = true;
+    const edge = await standIn((r) => (down ? { status: 401, body: {} } : accept(r)));
     const tmp = tempDir();
-    const down = stubBackend({ "POST /iap/audit/batch": () => ({ status: 503, body: {} }) });
-    const up = stubBackend({ "POST /iap/audit/batch": ({ body }) => ({ body: { written: rowsOf(body).length, failures: [] } }) });
-    cleanups.push(tmp.cleanup, down.stop, up.stop);
-    const first = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(down.url)), log: quietLog, timing: { ...FAST, stopBudgetMs: 300 } });
+    cleanups.push(tmp.cleanup);
+    const first = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(edge.url)), log: quietLog, timing: { ...FAST, stopBudgetMs: 300 } });
     first.enqueue(row(9));
     await first.stop();
-    const firstIds = down.hits("POST", "/iap/audit/batch").map((r) => rowsOf(r.body)[0]?.client_row_id);
-    const second = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(up.url)), log: quietLog, timing: FAST });
+    const firstIds = edge.sent().flat().map((r) => r.client_row_id);
+    down = false;
+    const second = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => login(edge.url)), log: quietLog, timing: FAST });
     second.start();
-    await until(() => up.hits("POST", "/iap/audit/batch").length >= 1);
+    await until(() => edge.sent().length >= 2);
     await second.stop();
-    const resent = rowsOf(up.hits("POST", "/iap/audit/batch")[0]?.body);
+    const resent = edge.sent().at(-1) ?? [];
     expect(resent.map((r) => r.input)).toEqual([{ CommandLine: "echo 9" }]);
-    expect(firstIds).toContain(resent[0]?.client_row_id);
+    expect(firstIds).toContain(resent[0]?.client_row_id ?? "");
   });
 
-  test("nothing is sent while logged out", async () => {
-    const backend = stubBackend({ "POST /iap/audit/batch": () => ({ body: { written: 1, failures: [] } }) });
+  test("a row is sent only with the key of the login it was queued under", async () => {
+    const edge = await standIn();
     const tmp = tempDir();
-    cleanups.push(backend.stop, tmp.cleanup);
+    cleanups.push(tmp.cleanup);
+    const a: Login = login(edge.url, { apiKey: "ak_test_login_a" });
+    const b: Login = login(edge.url, { apiKey: "ak_test_login_b" });
+    let current: Login | null = a;
+    let online = false;
+    const up = uploads(() => current, edgesFor());
+    const pump = createAuditPump({ dataDir: tmp.dir, uploads: { ...up, login: () => (online ? current : null), edge: up.edge }, log: quietLog, timing: { ...FAST, stopBudgetMs: 300 } });
+    const enqueueAs = (who: Login, n: number) => {
+      online = true;
+      current = who;
+      pump.enqueue(row(n));
+      online = false;
+    };
+    enqueueAs(a, 1);
+    enqueueAs(b, 2);
+    online = true;
+    current = b;
+    pump.kick();
+    await until(() => edge.sent().length >= 1);
+    current = a;
+    pump.kick();
+    await until(() => edge.sent().length >= 2);
+    await pump.stop();
+    const byKey = edge.requests.filter((r) => r.route === "audit").map((r) => [r.headers["x-api-key"], rowsOf(r).map((x) => x.input)]);
+    expect(byKey).toEqual([
+      ["ak_test_login_b", [{ CommandLine: "echo 2" }]],
+      ["ak_test_login_a", [{ CommandLine: "echo 1" }]],
+    ]);
+  });
+
+  test("a row over the queue's line cap is cut down and sent, not dropped", async () => {
+    const { pump, sent } = await setup();
+    const big = row(1, { tool: "write_to_file", action: "write_to_file", input: { TargetFile: "/Users/dev/repo/src/app.ts", CodeContent: "x".repeat(2_000), Instruction: "y".repeat(400) }, output: { result: "z".repeat(2_000) } });
+    expect(Buffer.byteLength(JSON.stringify(big))).toBeGreaterThan(4_000);
+    pump.enqueue(big);
+    await pump.stop();
+    const [only] = sent().flat();
+    expect(only?.tool).toBe("write_to_file");
+    expect((only?.input as Record<string, string>).TargetFile).toBe("/Users/dev/repo/src/app.ts");
+    expect((only?.input as Record<string, string>).CodeContent).toEndWith("...[truncated]");
+    expect(Buffer.byteLength(JSON.stringify(only))).toBeLessThanOrEqual(ROW_BYTES + 200);
+  });
+
+  test("rows recorded while the login's uploads are paused are queued and sent once it is back", async () => {
+    const edge = await standIn();
+    const tmp = tempDir();
+    cleanups.push(tmp.cleanup);
+    const me = login(edge.url);
+    let paused = true;
+    const up = uploads(() => (paused ? null : me));
+    const pump = createAuditPump({ dataDir: tmp.dir, uploads: { ...up, rowLogin: () => me }, log: quietLog, timing: { ...FAST, stopBudgetMs: 300 } });
+    pump.enqueue(row(5));
+    pump.start();
+    await Bun.sleep(100);
+    expect(edge.sent()).toHaveLength(0);
+    paused = false;
+    pump.kick();
+    await until(() => edge.sent().length >= 1);
+    await pump.stop();
+    expect(edge.sent().flat().map((r) => r.input)).toEqual([{ CommandLine: "echo 5" }]);
+  });
+
+  test(`batches carry at most ${BATCH_ROWS} rows`, async () => {
+    const { pump, sent } = await setup();
+    for (let n = 0; n < BATCH_ROWS + 7; n++) pump.enqueue(row(n));
+    await pump.stop();
+    expect(sent().map((b) => b.length)).toEqual([BATCH_ROWS, 7]);
+  });
+
+  test("nothing is queued or sent while logged out", async () => {
+    const edge = await standIn();
+    const tmp = tempDir();
+    cleanups.push(tmp.cleanup);
     const pump = createAuditPump({ dataDir: tmp.dir, uploads: uploads(() => null), log: quietLog, timing: { ...FAST, stopBudgetMs: 200 } });
     pump.enqueue(row(1));
     pump.start();
     await Bun.sleep(100);
     await pump.stop();
-    expect(backend.requests).toHaveLength(0);
+    expect(edge.requests).toHaveLength(0);
+    expect(existsSync(path.join(tmp.dir, "audit"))).toBe(false);
   });
 });
 
-describe("audit ack parsing", () => {
-  test("failures must index rows of this batch", () => {
-    expect(parseFailures({ failures: [{ index: 0, error: "x" }] }, 1)).toEqual([{ index: 0, error: "x" }]);
-    expect(parseFailures({ failures: [{ index: 1, error: "x" }] }, 1)).toBeNull();
-    expect(parseFailures({ written: 1 }, 1)).toBeNull();
-    expect(parseFailures({ failures: [{ index: "0", error: "x" }] }, 1)).toBeNull();
-  });
-
-  test("Retry-After reads seconds and HTTP dates", () => {
+describe("Retry-After parsing", () => {
+  test("reads seconds and HTTP dates", () => {
     expect(retryAfterMs("3")).toBe(3_000);
     expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
     expect(retryAfterMs("soon")).toBeUndefined();
@@ -191,5 +239,38 @@ describe("audit attribution", () => {
     const stamped = attribute(row(1, { agent_id: "opencode", client_id: "armoropencode" }), "app");
     expect(stamped).toMatchObject({ session_id: "conv-raw-id", agent_id: "antigravity", client_id: "armorantigravity" });
     expect(stamped.input).toEqual({ CommandLine: "echo 1", _antigravity_surface: "app" });
+  });
+});
+
+describe("fitRow", () => {
+  test("a row under the cap is returned as is", () => {
+    const small = row(1);
+    expect(fitRow(small)).toBe(small);
+  });
+
+  test("a row over the cap only because of many short values keeps its surface and says how much was cut", () => {
+    const keys = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`k${i}`, "0123456789"]));
+    const fitted = fitRow(row(1, { input: { ...keys, _antigravity_surface: "app" } }));
+    expect(fitted?.input._antigravity_surface).toBe("app");
+    expect(fitted?.input._armoriq_truncated_bytes).toBeGreaterThan(ROW_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(fitted))).toBeLessThanOrEqual(ROW_BYTES);
+  });
+
+  test("a long would_be_reason is cut, not a reason to drop the row", () => {
+    const fitted = fitRow(row(1, { would_be: "block", would_be_reason: "r".repeat(6_000) }));
+    expect(fitted?.would_be_reason).toEndWith("...[truncated]");
+    expect(Buffer.byteLength(JSON.stringify(fitted))).toBeLessThanOrEqual(ROW_BYTES);
+  });
+
+  test("strings of multi-byte characters are cut to the cap, not far below it", () => {
+    for (const text of ["\u{1F600}".repeat(3_000), "\u6f22".repeat(5_000), "\u0001".repeat(3_000)]) {
+      const bytes = Buffer.byteLength(JSON.stringify(fitRow(row(1, { input: { CommandLine: text } }))));
+      expect(bytes).toBeLessThanOrEqual(ROW_BYTES);
+      expect(bytes).toBeGreaterThan(ROW_BYTES * 0.75);
+    }
+  });
+
+  test("a row whose fixed fields alone exceed the cap is refused", () => {
+    expect(fitRow(row(1, { tool: "t".repeat(5_000) }))).toBeNull();
   });
 });

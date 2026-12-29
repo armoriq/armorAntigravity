@@ -79,7 +79,7 @@ function stubBackend() {
       if (route === "POST /iap/sdk/token") {
         return Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", token: { expires_at: Date.now() / 1000 + 3600, signature: "sig" }, jwt_token: "jwt", policy_validation: { validated: false } });
       }
-      if (route === "POST /iap/audit/batch") {
+      if (route === "POST /v1/audit") {
         const rows = isRows(json) ? json.rows : [];
         return Response.json({ written: rows.length, failures: [] });
       }
@@ -149,7 +149,7 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
 
-  daemon = await startDaemon({ env: {}, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("enforce");
@@ -188,7 +188,7 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   await daemon.stop();
   daemon = null;
 
-  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
   const summary = rows.map((r) => [r.tool, r.status, typeof r.error_message === "string" ? r.error_message.split(":")[0] : null, r.plan_id ?? null]);
   expect(summary).toEqual(
     expect.arrayContaining([
@@ -229,7 +229,7 @@ test("a v2 policy blocks through agd-hook with its name, v1 still applies where 
   await daemon.stop();
   daemon = null;
 
-  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
   expect(rows.find((r) => r.tool === "run_command")).toMatchObject({
     status: "blocked",
     input: { armoriq_policy: { source: "v2", policy_id: "id-No shell", policy_name: "No shell", policy_hash: "sha256:No shell", rule_id: "run_command#0" } },
@@ -279,7 +279,7 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
-  daemon = await startDaemon({ env: {}, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
   await Bun.sleep(100);
 
@@ -305,7 +305,7 @@ async function signedInDaemon(): Promise<RunningDaemon> {
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
-  const started = await startDaemon({ env: {}, plugins: armoriqPlugins(), log: quiet });
+  const started = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.some((r) => r.path === "/policies/profiles/active"));
   await Bun.sleep(100);
   return started;
@@ -344,11 +344,11 @@ test("backend down while signed in: reads run, writes, shell and MCP are blocked
   expect(backend.seen.filter((r) => r.path === "/iap/validate-key")).toHaveLength(1);
 
   // The pump tries, gets a 503, and keeps the rows in the outbox across a restart.
-  await until(() => backend.seen.some((r) => r.path === "/iap/audit/batch"), 15_000);
+  await until(() => backend.seen.some((r) => r.path === "/v1/audit"), 15_000);
   expect(uploaded()).toEqual([]);
   await daemon.stop();
   backend.health.now = "up";
-  daemon = await startDaemon({ env: {}, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => uploaded().length >= 3, 15_000);
 
   const summary = uploaded().map((r) => [r.tool, r.status, r.capability, typeof r.error_message === "string" ? r.error_message.split(":")[0] : null]);
@@ -361,10 +361,10 @@ test("backend down while signed in: reads run, writes, shell and MCP are blocked
 
 function uploaded(): Record<string, unknown>[] {
   // Rows a 503 turned away stay in the outbox; only accepted batches count.
-  return backend.seen.filter((r) => r.path === "/iap/audit/batch" && r.accepted).flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  return backend.seen.filter((r) => r.path === "/v1/audit" && r.accepted).flatMap((r) => (isRows(r.body) ? r.body.rows : []));
 }
 
-test("a 401 from the backend blocks every non-read call and asks for a new login", async () => {
+test("a 401 from the backend blocks every non-read call and asks for a new login, and the blocked calls upload once the key checks out", async () => {
   daemon = await signedInDaemon();
   backend.health.now = "unauthorized";
   const r3 = captured();
@@ -374,7 +374,18 @@ test("a 401 from the backend blocks every non-read call and asks for a new login
   expect(await hook(r3.get(19)!)).toEqual({ decision: "allow" });
   expect(await hook(r3.get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[login_rejected]") });
   expect(readFileSync(daemon.paths.modeFile, "utf8").trim()).toBe("enforce");
-}, 60_000);
+  await Bun.sleep(300);
+  expect(uploaded()).toEqual([]);
+
+  await daemon.stop();
+  backend.health.now = "up";
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  await until(() => uploaded().length >= 2, 15_000);
+  expect(uploaded().map((r) => [r.tool, r.status, typeof r.error_message === "string" ? r.error_message.split(":").slice(0, 2).join(":") : null])).toEqual([
+    ["write_to_file", "blocked", "backend_unreachable: login_rejected"],
+    ["run_command", "blocked", "backend_unreachable: login_rejected"],
+  ]);
+}, 90_000);
 
 test("a workspace mode the backend never confirmed blocks non-read calls until it answers", async () => {
   backend.profile.failing = true;
@@ -435,7 +446,7 @@ test("a Quiet workspace: every captured call runs, nothing reaches the agent, an
   await daemon.stop();
   daemon = null;
 
-  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
   expect(rows.map((r) => [r.tool, r.status, r.would_be ?? null, r.would_be_code ?? null])).toEqual(
     expect.arrayContaining([
       ["write_to_file", "success", null, null],
@@ -464,7 +475,7 @@ test("a Block workspace: an MCP call the user approves at the prompt runs, and i
   await daemon.stop();
   daemon = null;
 
-  const rows = backend.seen.filter((r) => r.path === "/iap/audit/batch").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
   const echo = rows.filter((r) => r.tool === "mcp_agspike_global_echo");
   expect(echo.map((r) => [r.status, r.would_be ?? null])).toEqual([
     ["held", null],
@@ -496,7 +507,7 @@ test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG
   await daemon.stop();
 
   backend.mode.now = "shadow";
-  daemon = await startDaemon({ env: { ARMORIQ_ORG_MODE: "enforce" }, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_ORG_MODE: "enforce", ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.filter((r) => r.path === "/policies/profiles/active").length >= 3);
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("enforce");

@@ -1,7 +1,7 @@
-import type { AuditRow, Decision } from "@armorantigravity/core";
+import type { AuditRow, Decision, Login } from "@armorantigravity/core";
 import type { HookPayload, Surface } from "@armorantigravity/protocol";
 import { attribute } from "./attribution.ts";
-import type { EvidenceDeps, Uploads } from "./context.ts";
+import type { EvidenceDeps, ReadyEdge, Uploads } from "./context.ts";
 import { createAuditPump, type AuditPump } from "./pumps/audit.ts";
 import { createHistoryPump, type HistoryPump } from "./pumps/history.ts";
 import { createLatencyPump, type LatencyPump } from "./pumps/latency.ts";
@@ -25,6 +25,7 @@ export type AuthView = {
   readonly client: Uploads["client"];
   readonly headers: Uploads["headers"];
   uploadLogin(): ReturnType<Uploads["login"]>;
+  signedInLogin(): ReturnType<Uploads["login"]>;
   reportStatus(status: number, body: unknown, source: "mint" | "upload"): void;
 };
 
@@ -32,7 +33,10 @@ export type DaemonContextView = {
   readonly log: EvidenceDeps["log"];
   readonly paths: { readonly dataDir: string };
   readonly auth: AuthView;
+  readonly edges: EdgesView;
 };
+
+export type EdgesView = { for(login: Login): ReadyEdge | null };
 
 // What the decision plugin hands over: core's Decision for the trace and, when the call is
 // audited, the row built by core's toAuditRow.
@@ -65,11 +69,13 @@ const SETTLE_MS = 1_000;
 
 export const callIdOf = (conversationId: string, stepIdx: number) => `${conversationId}:${stepIdx}`;
 
-export function uploadsFrom(auth: AuthView): Uploads {
+export function uploadsFrom(auth: AuthView, edges: EdgesView): Uploads {
   return {
     client: auth.client,
     headers: auth.headers,
     login: () => auth.uploadLogin(),
+    rowLogin: () => auth.signedInLogin(),
+    edge: (login) => edges.for(login),
     report: (status, body) => auth.reportStatus(status, body, "upload"),
   };
 }
@@ -259,7 +265,7 @@ export function evidencePlugin(options: EvidenceOptions & { onRecorder?: (record
   return {
     name: "evidence",
     setup(ctx: DaemonContextView) {
-      const evidence = createEvidence({ dataDir: ctx.paths.dataDir, uploads: uploadsFrom(ctx.auth), log: ctx.log }, options);
+      const evidence = createEvidence({ dataDir: ctx.paths.dataDir, uploads: uploadsFrom(ctx.auth, ctx.edges), log: ctx.log }, options);
       options.onRecorder?.(evidence.recorder);
       evidence.start();
       const { audit, traces, usage, history, latency } = evidence.pumps;

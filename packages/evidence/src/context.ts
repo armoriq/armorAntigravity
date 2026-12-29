@@ -1,5 +1,8 @@
 import type { Log, Login } from "@armorantigravity/core";
 import type { ClientIdentity } from "@armoriq/sdk";
+import type { PluginEdge } from "@armoriq/sdk-next/plugin";
+
+export type ReadyEdge = Extract<PluginEdge, { kind: "ready" }>;
 
 // The slice of the daemon's Auth the pumps use, so this package never imports the daemon.
 export interface Uploads {
@@ -7,6 +10,8 @@ export interface Uploads {
   readonly headers: Readonly<Record<string, string>>;
   // Null while logged out or after relogin_required; every pump stays idle then.
   login(): Login | null;
+  rowLogin(): Login | null;
+  edge(login: Login): ReadyEdge | null;
   // Every backend response goes here so the daemon applies one set of 401/403/402 rules.
   report(status: number, body: unknown): void;
 }

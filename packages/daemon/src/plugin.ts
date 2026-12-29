@@ -1,5 +1,6 @@
 import type { HookEvent, HookPayload, HookResponse, Mode } from "@armorantigravity/protocol";
 import type { Auth, AuthState } from "./auth.ts";
+import type { Edges } from "./edge.ts";
 import type { Log } from "./log.ts";
 import type { Paths } from "./paths.ts";
 import type { Session, SessionStore } from "./sessions.ts";
@@ -40,6 +41,7 @@ export interface DaemonContext {
   readonly log: Log;
   readonly paths: Paths;
   readonly auth: Auth;
+  readonly edges: Edges;
   readonly sessions: Pick<SessionStore, "get" | "all">;
 }
 

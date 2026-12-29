@@ -2,7 +2,8 @@ import type { Log, Login } from "@armorantigravity/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Uploads } from "../src/context.ts";
+import { createPluginEdge, type PluginEdge } from "@armoriq/sdk-next/plugin";
+import type { ReadyEdge, Uploads } from "../src/context.ts";
 
 export type Recorded = { method: string; path: string; body: unknown; headers: Headers };
 export type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
@@ -55,12 +56,29 @@ export function login(backend: string, overrides: Partial<Login> = {}): Login {
   };
 }
 
-export function uploads(current: () => Login | null): Uploads & { reports: { status: number; body: unknown }[] } {
+export function edgesFor(client = { product: "armorantigravity", version: "0.1.0" }) {
+  const edges = new Map<string, PluginEdge>();
+  return {
+    for(login: Login): ReadyEdge | null {
+      const key = `${login.backend}\n${login.apiKey}`;
+      let edge = edges.get(key);
+      if (!edge) {
+        edge = createPluginEdge({ loginOrigin: login.backend, proxyEndpoint: login.backend, csrgEndpoint: login.backend, apiKey: login.apiKey, client, monitorAware: true, inProcessHook: false });
+        edges.set(key, edge);
+      }
+      return edge.kind === "ready" ? edge : null;
+    },
+  };
+}
+
+export function uploads(current: () => Login | null, edges = edgesFor()): Uploads & { reports: { status: number; body: unknown }[] } {
   const reports: { status: number; body: unknown }[] = [];
   return {
     client: { product: "armorantigravity", version: "0.1.0" },
     headers: { "X-ArmorIQ-Client": "armorantigravity/0.1.0" },
     login: current,
+    rowLogin: current,
+    edge: (login) => edges.for(login),
     report: (status, body) => void reports.push({ status, body }),
     reports,
   };
