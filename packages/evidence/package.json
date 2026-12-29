@@ -8,6 +8,6 @@
     "@armorantigravity/core": "workspace:*",
     "@armorantigravity/protocol": "workspace:*",
     "@armoriq/sdk": "^0.8.24",
-    "@armoriq/sdk-next": "npm:@armoriq/sdk@^1.1.1"
+    "@armoriq/sdk-dev": "1.3.0"
   }
 }

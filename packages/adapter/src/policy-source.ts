@@ -1,6 +1,6 @@
 import { readFileSync, statSync, type Stats } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { ROUTES } from "@armoriq/sdk-next/plugin";
+import { ROUTES } from "@armoriq/sdk-dev/plugin";
 import type { CompiledPolicy, CompileResult, Log } from "./core-contract.ts";
 import type { ReadyEdge } from "./policy-v2.ts";
 import { SEVERITY } from "./shell-policy.ts";

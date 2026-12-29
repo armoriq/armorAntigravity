@@ -1,4 +1,4 @@
-import { createPluginEdge, type ClientIdentity, type PluginEdge } from "@armoriq/sdk-next/plugin";
+import { createPluginEdge, type ClientIdentity, type PluginEdge } from "@armoriq/sdk-dev/plugin";
 import type { Login } from "./auth.ts";
 import type { Env } from "./paths.ts";
 

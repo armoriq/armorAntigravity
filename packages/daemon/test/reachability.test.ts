@@ -1,5 +1,5 @@
-import { readPosture, ROUTES, type Posture } from "@armoriq/sdk-next/plugin";
-import { startStandIn, type StandIn, type StandInAnswer } from "@armoriq/sdk-next/plugin/testing";
+import { readPosture, ROUTES, type Posture } from "@armoriq/sdk-dev/plugin";
+import { startStandIn, type StandIn, type StandInAnswer } from "@armoriq/sdk-dev/plugin/testing";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -137,7 +137,7 @@ test("an upload that sees a rejected key does not stand in for the key check", a
 test("a login whose endpoints are misconfigured or whose client is outdated blocks writes", async () => {
   const s = await setup(() => ({ status: 403, body: { code: "client_outdated", update: "update ArmorAntigravity" } }));
   expect(await s.reach.check(s.login)).toEqual({ kind: "unreachable", reason: "this ArmorAntigravity build is outdated: update ArmorAntigravity" });
-  const { ConfigurationException } = await import("@armoriq/sdk-next");
+  const { ConfigurationException } = await import("@armoriq/sdk-dev");
   const t = await setup(() => ({ status: 200, body: {} }));
   t.reach.note(t.login, new ConfigurationException("no proxy endpoint for this login"), "probe");
   expect(await t.reach.check(t.login)).toEqual({ kind: "unreachable", reason: "misconfigured: no proxy endpoint for this login" });

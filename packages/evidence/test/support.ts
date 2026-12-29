@@ -2,7 +2,7 @@ import type { Log, Login } from "@armorantigravity/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createPluginEdge, type PluginEdge } from "@armoriq/sdk-next/plugin";
+import { createPluginEdge, type PluginEdge } from "@armoriq/sdk-dev/plugin";
 import type { ReadyEdge, Uploads } from "../src/context.ts";
 
 export type Recorded = { method: string; path: string; body: unknown; headers: Headers };

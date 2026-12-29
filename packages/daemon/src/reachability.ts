@@ -1,4 +1,4 @@
-import { notePosture, postureFrom, ROUTES, type Posture } from "@armoriq/sdk-next/plugin";
+import { notePosture, postureFrom, ROUTES, type Posture } from "@armoriq/sdk-dev/plugin";
 import type { Login } from "./auth.ts";
 import type { Edges } from "./edge.ts";
 import type { Log } from "./log.ts";

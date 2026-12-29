@@ -1,5 +1,5 @@
-import { ROUTES } from "@armoriq/sdk-next/plugin";
-import { startStandIn } from "@armoriq/sdk-next/plugin/testing";
+import { ROUTES } from "@armoriq/sdk-dev/plugin";
+import { startStandIn } from "@armoriq/sdk-dev/plugin/testing";
 import { expect, test } from "bun:test";
 import { createEdges } from "../src/edge.ts";
 

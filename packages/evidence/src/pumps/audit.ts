@@ -1,5 +1,5 @@
 import type { AuditRow } from "@armorantigravity/core";
-import { auditQueue, type AuditQueue } from "@armoriq/sdk-next/plugin";
+import { auditQueue, type AuditQueue } from "@armoriq/sdk-dev/plugin";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { EvidenceDeps, ReadyEdge } from "../context.ts";
 import { fitRow } from "../io/fit-row.ts";
