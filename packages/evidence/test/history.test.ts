@@ -26,7 +26,7 @@ describe("history and discovery runs", () => {
   test("a console history request resends every hour under one run and reports it complete", async () => {
     const requestId = crypto.randomUUID();
     const t = Date.UTC(2026, 9, 1, 9);
-    const history = usageBackend({ "GET /api-keys/device-history-sync": () => ({ body: { requestId, requestedAt: new Date().toISOString() } }) });
+    const history = usageBackend({ "GET /v1/account/device-history": () => ({ body: { requestId, requestedAt: new Date().toISOString() } }) });
     const tmp = tempDir();
     cleanups.push(history.stop, tmp.cleanup);
     const up = uploads(() => login(history.url));
@@ -50,13 +50,16 @@ describe("history and discovery runs", () => {
     const hours = new Set(tagged.flatMap((b) => b.snapshots.map((s) => `${s.sessionId}|${s.usageDate}|${s.usageHour}`)));
     expect(hours.size).toBe(3);
     expect((historyPuts[1]?.body as { total: number }).total).toBe(3);
-    expect(history.hits("GET", "/api-keys/device-history-sync").length).toBeGreaterThan(0);
+    const asks = history.hits("GET", "/v1/account/device-history");
+    expect(asks.length).toBeGreaterThan(0);
+    expect(asks.map((r) => r.query.get("deviceId"))).toEqual(asks.map(() => login(history.url).deviceId));
+    expect(asks.map((r) => r.headers.get("x-api-key"))).toEqual(asks.map(() => login(history.url).apiKey));
   });
 });
 
 describe("discovery", () => {
   test("with no history request, conversations already on disk upload once under a discovery run", async () => {
-    const backend = usageBackend({ "GET /api-keys/device-history-sync": () => ({ body: { requestId: null, requestedAt: null } }) });
+    const backend = usageBackend({ "GET /v1/account/device-history": () => ({ body: { requestId: null, requestedAt: null } }) });
     const tmp = tempDir();
     cleanups.push(backend.stop, tmp.cleanup);
     const up = uploads(() => login(backend.url));
@@ -73,7 +76,7 @@ describe("discovery", () => {
 
     const again = createHistoryPump({ dataDir: tmp.dir, uploads: up, log: quietLog, usage, source, rootOf: (id) => id }, options);
     again.start();
-    await until(() => backend.hits("GET", "/api-keys/device-history-sync").length >= 2);
+    await until(() => backend.hits("GET", "/v1/account/device-history").length >= 2);
     await again.stop();
     await usage.stop();
     expect(backend.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
@@ -88,7 +91,7 @@ describe("a device with no usage stream yet", () => {
     ["one readable conversation", { [ROOT]: { steps: [step("a", Date.UTC(2026, 9, 1, 9))], title: null, parentId: null, problems: [] } }],
   ] as const) {
     test(`discovery creates the stream before its first run report: ${label}`, async () => {
-      const backend = usageBackend({ "GET /api-keys/device-history-sync": () => ({ body: { requestId: null, requestedAt: null } }) });
+      const backend = usageBackend({ "GET /v1/account/device-history": () => ({ body: { requestId: null, requestedAt: null } }) });
       const tmp = tempDir();
       cleanups.push(backend.stop, tmp.cleanup);
       const up = uploads(() => login(backend.url));
@@ -100,7 +103,7 @@ describe("a device with no usage stream yet", () => {
       await pump.stop();
       await usage.stop();
 
-      const calls = backend.requests.filter((r) => r.path.startsWith("/dashboard/token-usage/")).map((r) => `${r.method} ${r.path.split("/")[3]}`);
+      const calls = backend.requests.filter((r) => r.path.startsWith("/v1/usage/")).map((r) => `${r.method} ${r.path.split("/")[3]}`);
       expect(calls[0]).toBe("POST stream");
       const runs = backend.requests.filter((r) => r.method === "PUT").map((r) => r.body as { phase: string; total?: number });
       expect(runs.map((r) => r.phase)).toEqual(["discovering", "complete"]);

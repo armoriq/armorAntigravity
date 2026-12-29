@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import path from "node:path";
-import { createUsageClient, scopeDir, setGeneration, type UsageBatch, type UsageClient } from "../src/io/backend-usage.ts";
+import { createUsageClient, scopeDir, setGeneration, type UsageClient } from "../src/io/backend-usage.ts";
 import { createUsagePump } from "../src/pumps/usage.ts";
 import { observeConversation } from "../src/usage/observe.ts";
 import type { ConversationRef, SourceRead, SourceStep, UsageSource } from "../src/usage/source.ts";
@@ -80,14 +80,14 @@ describe("usage pump", () => {
     const first = createUsagePump({ dataDir: tmp.dir, uploads: up, log: quietLog }, { intervalMs: 60_000, persistDelayMs: 10 });
     await observeConversation({ usage: first, source, ref: ref(ROOT), rootOf: (id) => id });
     first.start();
-    await until(() => backend.hits("POST", "/dashboard/token-usage/batch").length > 0);
+    await until(() => backend.hits("POST", "/v1/usage/batch").length > 0);
     await first.stop();
     expect(reports).toContain(401);
 
     status = null;
     const second = createUsagePump({ dataDir: tmp.dir, uploads: up, log: quietLog }, { intervalMs: 60_000, persistDelayMs: 10 });
     second.start();
-    await until(() => backend.hits("POST", "/dashboard/token-usage/batch").length > 1);
+    await until(() => backend.hits("POST", "/v1/usage/batch").length > 1);
     await second.stop();
     const accepted = backend.batches().slice(1);
     expect(accepted.flatMap((b) => b.snapshots.map((s) => `${s.sessionId}@${s.usageHour}`))).toEqual([`${ROOT}@13`]);
@@ -103,7 +103,7 @@ describe("usage pump", () => {
     await until(() => backend.batches().length >= 2);
     await usage.stop();
     const [first, second] = backend.batches();
-    expect(backend.hits("POST", "/dashboard/token-usage/stream")).toHaveLength(2);
+    expect(backend.hits("POST", "/v1/usage/stream")).toHaveLength(2);
     expect(second?.generation).not.toBe(first?.generation ?? "");
     expect(second?.snapshots.map((s) => s.sessionId)).toEqual([ROOT]);
   });
@@ -117,12 +117,12 @@ describe("usage pump", () => {
     usage.start();
     await until(() => backend.batches().some((b) => b.generation !== stale));
     await usage.stop();
-    expect(backend.hits("POST", "/dashboard/token-usage/stream")).toHaveLength(1);
+    expect(backend.hits("POST", "/v1/usage/stream")).toHaveLength(1);
     const accepted = backend.batches().filter((b) => b.generation !== stale);
     expect(accepted.flatMap((b) => b.snapshots.map((s) => s.sessionId))).toEqual([ROOT]);
   });
 
-  test("titles go out with the antigravity source through the installed SDK, and wait while an SDK refuses it", async () => {
+  test("titles go out with the antigravity source through the installed SDK", async () => {
     const t = Date.UTC(2026, 9, 11, 17);
     const read = { steps: [step("s1", t)], title: { text: "Fix the flaky login test", at: t }, parentId: null, problems: [] };
     const held = setup();
@@ -131,24 +131,6 @@ describe("usage pump", () => {
     await until(() => held.backend.batches().length > 0);
     await held.usage.stop();
     expect(held.backend.batches().flatMap((b) => b.sessions ?? [])).toMatchObject([{ sessionId: ROOT, title: "Fix the flaky login test", titleSource: "antigravity-session-title" }]);
-
-
-    const batches: UsageBatch[] = [];
-    const refusing: UsageClient = {
-      titles: false,
-      initialize: async () => ({ ok: true, value: { generation: "0b9f6c56-3d0e-4c4e-9c55-2f1f4c6b8a10" } }),
-      send: async (b) => (batches.push(b), { ok: true, value: null }),
-      reportRun: async () => ({ ok: true, value: { historyCompleted: false } }),
-      recordLatency: async () => ({ ok: true, value: null }),
-    };
-    const tmp = tempDir();
-    cleanups.push(tmp.cleanup);
-    const usage = createUsagePump({ dataDir: tmp.dir, uploads: uploads(() => login("http://127.0.0.1:9")), log: quietLog }, { intervalMs: 60_000, persistDelayMs: 10, client: async () => refusing });
-    await observeConversation({ usage, source: sourceOf({ [ROOT]: read }), ref: ref(ROOT), rootOf: (id) => id });
-    usage.start();
-    await until(() => batches.length > 0);
-    await usage.stop();
-    expect(batches.flatMap((b) => b.sessions)).toEqual([]);
   });
 
   test("the usage dir follows the PRD layout", async () => {

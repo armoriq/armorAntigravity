@@ -87,7 +87,6 @@ test("latency a daemon could not send goes out from the next daemon's start", as
   const posted: string[] = [];
   let up = false;
   const client: UsageClient = {
-    titles: false,
     initialize: async () => ({ ok: true, value: { generation: "g" } }),
     send: async () => ({ ok: true, value: null }),
     reportRun: async () => ({ ok: true, value: { historyCompleted: false } }),
