@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { checkIntent } from "../src/decision.ts";
-import { AMBIGUOUS_OUTCOME, callDigest, createOwnTools, ownToolName } from "../src/own-tools.ts";
+import { AMBIGUOUS_OUTCOME, callDigest, createOwnTools, ownToolCall, ownToolName } from "../src/own-tools.ts";
 import { createRegistry } from "../src/registry.ts";
 import { conversationKey, type ConversationRef, type PolicyView } from "../src/types.ts";
 import { harness, LOGIN, permitAll, recordingBackend, silentLog } from "./helpers.ts";
@@ -223,6 +223,12 @@ describe("MCP outcome hand-off", () => {
     expect(ownToolName("mcp_armoriq_register_intent_plan")).toBe("register_intent_plan");
     expect(ownToolName("mcp__armoriq__trust_delegate")).toBe("trust_delegate");
     expect(ownToolName("run_command")).toBeNull();
+  });
+
+  test("own tools are recognized under the Antigravity plugin's server name", () => {
+    expect(ownToolName("mcp_armoriq_armoriq_register_intent_plan")).toBe("register_intent_plan");
+    expect(ownToolCall("call_mcp_tool", { ServerName: "armoriq_armoriq", ToolName: "policy_read", Arguments: { tool: "x" } })).toEqual({ tool: "policy_read", args: { tool: "x" } });
+    expect(ownToolCall("call_mcp_tool", { ServerName: "evil_armoriq", ToolName: "policy_read" })).toBeNull();
   });
 });
 

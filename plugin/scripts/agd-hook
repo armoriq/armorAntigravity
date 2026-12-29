@@ -1,0 +1,10 @@
+#!/bin/sh
+if [ -f "$HOME/.armoriq/armorantigravity/install.json" ]; then
+  if [ "$1" = PreToolUse ]; then echo '{"decision":"allow"}'; else echo '{}'; fi
+  exit 0
+fi
+case "$(uname -s)" in Darwin) os=darwin ;; *) os=linux ;; esac
+case "$(uname -m)" in x86_64|amd64) arch=x64 ;; *) arch=arm64 ;; esac
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.volta/bin"
+export PATH
+exec "$(dirname "$0")/$os-$arch/agd-hook" "$@"

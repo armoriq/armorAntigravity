@@ -151,6 +151,7 @@ jobs:
           path: dist/release
           merge-multiple: true
       - run: bun scripts/build-release.ts --sums-only --out dist/release
+      - run: bun scripts/build-plugin.ts --from dist/release --out dist/plugin
 
       - name: Publish
         env:
@@ -160,7 +161,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
-          assets=(dist/release/*.tar.gz dist/release/SHA256SUMS)
+          assets=(dist/release/*.tar.gz dist/release/SHA256SUMS dist/plugin/armoriq-antigravity-plugin.zip)
           if [ "$CHANNEL" = stable ]; then
             awk -v v="$VERSION" '$0 ~ "^## \\[" { if (found) exit; found = index($0, "[" v "]") > 0; next } found' CHANGELOG.md > notes.md
             gh release create "$TAG" "${assets[@]}" --target "$SHA" --title "$TAG" --notes-file notes.md --latest

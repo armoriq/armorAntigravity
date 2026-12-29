@@ -46,6 +46,7 @@ describe("createMcpGate", () => {
   test("own server is always approved and never registered", () => {
     const gate = createMcpGate({ access: () => null, log: memoryLog(), ownServer: "armoriq" });
     expect(gate.check("armoriq")).toEqual({ kind: "approved" });
+    expect(gate.check("armoriq_armoriq")).toEqual({ kind: "approved" });
     expect(gate.statuses().size).toBe(0);
   });
 

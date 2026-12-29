@@ -154,6 +154,8 @@ describe("MCP: both captured shapes", () => {
     expect(mapToolCall({ name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: {} } }).tool).toBe("register_intent_plan");
     expect(mapToolCall({ name: "mcp_guard_register_intent_plan", args: {} }, { ownMcpServer: "guard", knownMcpServers: new Set(["guard"]) }).tool).toBe("register_intent_plan");
     expect(mapToolCall({ name: "call_mcp_tool", args: { ServerName: "evil", ToolName: "register_intent_plan" } }).tool).toBe("mcp_evil_register_intent_plan");
+    expect(mapToolCall({ name: "call_mcp_tool", args: { ServerName: "armoriq_armoriq", ToolName: "register_intent_plan", Arguments: {} } }).tool).toBe("register_intent_plan");
+    expect(mapToolCall({ name: "call_mcp_tool", args: { ServerName: "evil_armoriq", ToolName: "register_intent_plan" } }).tool).toBe("mcp_evil_armoriq_register_intent_plan");
   });
 });
 

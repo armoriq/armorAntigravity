@@ -29,7 +29,9 @@ function isOwnTool(name: string): name is OwnTool {
   return (OWN_TOOLS as readonly string[]).includes(name);
 }
 
-const OWN_PREFIXES = [`mcp_${MCP_SERVER_NAME}_`, `mcp__${MCP_SERVER_NAME}__`];
+const PLUGIN_SERVER_NAME = `${MCP_SERVER_NAME}_${MCP_SERVER_NAME}`;
+const OWN_SERVERS = [MCP_SERVER_NAME, PLUGIN_SERVER_NAME];
+const OWN_PREFIXES = [`mcp_${PLUGIN_SERVER_NAME}_`, `mcp__${PLUGIN_SERVER_NAME}__`, `mcp_${MCP_SERVER_NAME}_`, `mcp__${MCP_SERVER_NAME}__`];
 
 export function ownToolName(name: string): OwnTool | null {
   const prefix = OWN_PREFIXES.find((p) => name.toLowerCase().startsWith(p));
@@ -59,7 +61,7 @@ export function ownToolCall(name: string, args: unknown): { readonly tool: OwnTo
   if (!isPlainObject(args)) return null;
   const server = firstOf(args, SERVER_KEYS);
   const tool = firstOf(args, TOOL_KEYS);
-  if (typeof server !== "string" || mcpPart(server) !== mcpPart(MCP_SERVER_NAME) || typeof tool !== "string" || !isOwnTool(tool)) return null;
+  if (typeof server !== "string" || !OWN_SERVERS.includes(mcpPart(server)) || typeof tool !== "string" || !isOwnTool(tool)) return null;
   return { tool, args: firstOf(args, ARGUMENT_KEYS) };
 }
 
