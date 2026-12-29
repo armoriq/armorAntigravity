@@ -6,6 +6,6 @@
     ".": "./src/index.ts"
   },
   "devDependencies": {
-    "@armoriq/sdk-next": "npm:@armoriq/sdk@^1.1.1"
+    "@armoriq/sdk-dev": "1.3.0"
   }
 }
