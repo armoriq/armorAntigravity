@@ -129,7 +129,18 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       if (auth.mode() !== before) log.info("workspace mode changed", { mode: mode.mode, notices: mode.notices });
     },
   });
-  const bundle = createPolicyBundle({ access, log });
+  const bundle = createPolicyBundle({
+    edge: () => {
+      const login = auth.uploadLogin();
+      return login ? ctx.edges.for(login) : null;
+    },
+    dataDir: ctx.paths.dataDir,
+    log,
+    onOutcome: (outcome, edge) => {
+      const login = auth.uploadLogin();
+      if (login && ctx.edges.for(login)?.loginTag === edge.loginTag) ctx.reachability.note(login, outcome, "probe");
+    },
+  });
   const mcpGate = createMcpGate({ access, log, ownServer: DEFAULT_OWN_MCP_SERVER });
   const syncOrg = () => {
     void policy.refresh();

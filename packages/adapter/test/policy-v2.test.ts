@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createPolicyBundle, decideV2, parseBundleAgent } from "../src/policy-v2.ts";
+import { createPluginEdge } from "@armoriq/sdk-next/plugin";
+import { startStandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-next/plugin/testing";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createPolicyBundle, decideV2, parseBundleAgent, type ReadyEdge } from "../src/policy-v2.ts";
 import { v2CallOf } from "../src/decision.ts";
 import { mapToolCall } from "../src/tools.ts";
-import { stubBackend } from "./support/backend.ts";
 import { memoryLog } from "./support/log.ts";
 import { AGENT, APPROVAL, agentOf, bundleOf, doc, entry, ORG } from "./support/v2.ts";
 
@@ -127,85 +131,140 @@ describe("decideV2", () => {
 });
 
 describe("createPolicyBundle", () => {
-  const cleanups: (() => void)[] = [];
-  afterEach(() => cleanups.splice(0).forEach((c) => c()));
+  const cleanups: (() => unknown)[] = [];
+  afterEach(async () => {
+    for (const c of cleanups.splice(0).reverse()) await c();
+  });
 
-  test("revalidates with the ETag and keeps the bundle on a 304", async () => {
-    let body = bundleOf([entry("No shell", "agent", "active", doc("no-shell", AGENT, "      run_command: block\n"))]);
+  async function setup(reply: (r: StandInRequest) => StandInAnswer, dataDir?: string) {
+    const edge = await startStandIn();
+    edge.answer("policyBundle", reply);
+    const dir = dataDir ?? mkdtempSync(path.join(tmpdir(), "agd-bundle-"));
+    cleanups.push(() => edge.close());
+    if (!dataDir) cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const edges = new Map<string, ReadyEdge>();
+    const edgeFor = (apiKey: string | null): ReadyEdge | null => {
+      if (!apiKey) return null;
+      let ready = edges.get(apiKey);
+      if (!ready) {
+        const made = createPluginEdge({ loginOrigin: edge.url, proxyEndpoint: edge.url, csrgEndpoint: edge.url, apiKey, client: { product: "armorantigravity", version: "0.0.0" }, monitorAware: true, inProcessHook: false });
+        if (made.kind !== "ready") throw new Error("edge not ready");
+        ready = made;
+        edges.set(apiKey, ready);
+      }
+      return ready;
+    };
+    const fetches = () => edge.requests.filter((r) => r.route === "policyBundle");
+    return { edge, dir, edgeFor, fetches };
+  }
+
+  const noShell = () => bundleOf([entry("No shell", "agent", "active", doc("no-shell", AGENT, "      run_command: block\n"))]);
+
+  test("revalidates through the proxy with the ETag and keeps the bundle on a 304", async () => {
+    let body = noShell();
     let etag = '"v1"';
-    const backend = stubBackend({
-      "GET /policy/bundles/current": (req) =>
-        req.headers.get("if-none-match") === etag ? new Response(null, { status: 304, headers: { ETag: etag } }) : Response.json(body, { headers: { ETag: etag } }),
-    });
-    cleanups.push(backend.stop);
-    const bundle = createPolicyBundle({ access: () => ({ login: backend.login, client: "armorantigravity/test" }), log: memoryLog(), revalidateMs: 60_000 });
+    const s = await setup((r) => (r.headers["if-none-match"] === etag ? { status: 304, headers: { ETag: etag } } : { status: 200, body, headers: { ETag: etag } }));
+    const bundle = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog(), revalidateMs: 60_000 });
     cleanups.push(() => bundle.stop());
 
-    expect(await bundle.refresh()).toEqual({ kind: "applied", etag: '"v1"', policies: 1 });
+    expect(await bundle.refresh()).toEqual({ kind: "applied", policies: 1 });
     expect(await bundle.refresh()).toEqual({ kind: "unchanged" });
     expect(bundle.current()?.policies[0]?.name).toBe("No shell");
-    expect(backend.seen.map((s) => [s.path, s.headers.get("if-none-match")])).toEqual([
-      ["/policy/bundles/current?agent=armorantigravity", null],
-      ["/policy/bundles/current?agent=armorantigravity", '"v1"'],
+    expect(s.fetches().map((r) => [r.path, r.query.agent, r.headers["if-none-match"] ?? null])).toEqual([
+      ["/v1/policy/bundle", "armorantigravity", null],
+      ["/v1/policy/bundle", "armorantigravity", '"v1"'],
     ]);
 
     body = bundleOf([]);
     etag = '"v2"';
-    expect(await bundle.refresh()).toEqual({ kind: "applied", etag: '"v2"', policies: 0 });
+    expect(await bundle.refresh()).toEqual({ kind: "applied", policies: 0 });
     expect(bundle.current()?.policies).toEqual([]);
   });
 
-  test("a failed pull keeps the last bundle", async () => {
+  test("a failed pull keeps the last bundle and reports the edge's error", async () => {
     let up = true;
-    const backend = stubBackend({
-      "GET /policy/bundles/current": () => (up ? Response.json(bundleOf([entry("No shell", "agent", "active", doc("no-shell", AGENT, "      run_command: block\n"))]), { headers: { ETag: '"a"' } }) : new Response("down", { status: 503 })),
-    });
-    cleanups.push(backend.stop);
-    const bundle = createPolicyBundle({ access: () => ({ login: backend.login, client: "t" }), log: memoryLog() });
+    const s = await setup(() => (up ? { status: 200, body: noShell(), headers: { ETag: '"a"' } } : { status: 503, body: {} }));
+    const outcomes: unknown[] = [];
+    const bundle = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog(), onOutcome: (o) => outcomes.push(o) });
     cleanups.push(() => bundle.stop());
     await bundle.refresh();
     up = false;
     expect((await bundle.refresh()).kind).toBe("failed");
     expect(bundle.current()?.policies).toHaveLength(1);
+    expect(outcomes[0]).toEqual({ status: 200 });
+    expect((outcomes[1] as Error).name).toBe("EdgeUnavailableError");
   });
 
   test("logging out drops the bundle", async () => {
-    const backend = stubBackend({ "GET /policy/bundles/current": () => Response.json(bundleOf([])) });
-    cleanups.push(backend.stop);
-    let loggedIn = true;
-    const bundle = createPolicyBundle({ access: () => (loggedIn ? { login: backend.login, client: "t" } : null), log: memoryLog() });
+    const s = await setup(() => ({ status: 200, body: bundleOf([]) }));
+    let key: string | null = "ak_test_1";
+    const bundle = createPolicyBundle({ edge: () => s.edgeFor(key), dataDir: s.dir, log: memoryLog() });
     cleanups.push(() => bundle.stop());
     await bundle.refresh();
     expect(bundle.current()).not.toBeNull();
-    loggedIn = false;
+    key = null;
     expect(bundle.current()).toBeNull();
   });
 
   test("a pull overtaken by a login change fetches again for the new key", async () => {
-    const backend = stubBackend({
-      "GET /policy/bundles/current": async (req) => {
-        await Bun.sleep(30);
-        const forNewKey = req.headers.get("x-api-key") === "ak_new";
-        return Response.json(bundleOf(forNewKey ? [entry("New org", "org", "active", doc("new", ORG, "      run_command: block\n"))] : []));
-      },
-    });
-    cleanups.push(backend.stop);
-    let key = backend.login.apiKey;
-    const bundle = createPolicyBundle({ access: () => ({ login: { ...backend.login, apiKey: key }, client: "t" }), log: memoryLog() });
+    let key = "ak_test_old";
+    const s = await setup((r) => ({ status: 200, body: bundleOf(r.headers["x-api-key"] === "ak_test_new" ? [entry("New org", "org", "active", doc("new", ORG, "      run_command: block\n"))] : []) }));
+    const bundle = createPolicyBundle({ edge: () => s.edgeFor(key), dataDir: s.dir, log: memoryLog() });
     cleanups.push(() => bundle.stop());
     const first = bundle.refresh();
-    await Bun.sleep(10);
-    key = "ak_new";
+    key = "ak_test_new";
     expect((await first).kind).toBe("applied");
     expect(bundle.current()?.policies.map((p) => p.name)).toEqual(["New org"]);
   });
 
-  test("polls on its own timer", async () => {
-    const backend = stubBackend({ "GET /policy/bundles/current": () => Response.json(bundleOf([])) });
-    cleanups.push(backend.stop);
-    const bundle = createPolicyBundle({ access: () => ({ login: backend.login, client: "t" }), log: memoryLog(), revalidateMs: 20 });
+  test("a restarted daemon decides from the bundle on disk before any fetch", async () => {
+    const s = await setup(() => ({ status: 200, body: noShell(), headers: { ETag: '"a"' } }));
+    const first = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog() });
+    await first.refresh();
+    first.stop();
+    const before = s.fetches().length;
+    const second = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog(), revalidateMs: 60_000 });
+    cleanups.push(() => second.stop());
+    expect(second.current()?.policies.map((p) => p.name)).toEqual(["No shell"]);
+    expect(s.fetches()).toHaveLength(before);
+  });
+
+  test("another login's bundle on disk is never used for this login", async () => {
+    const s = await setup((r) => ({ status: 200, body: r.headers["x-api-key"] === "ak_test_a" ? noShell() : bundleOf([]) }));
+    const a = createPolicyBundle({ edge: () => s.edgeFor("ak_test_a"), dataDir: s.dir, log: memoryLog() });
+    await a.refresh();
+    a.stop();
+    const b = createPolicyBundle({ edge: () => s.edgeFor("ak_test_b"), dataDir: s.dir, log: memoryLog(), revalidateMs: 60_000 });
+    cleanups.push(() => b.stop());
+    expect(b.current()).toBeNull();
+    await b.refresh();
+    expect(b.current()?.policies).toEqual([]);
+  });
+
+  test("a 200 that is not a bundle neither throws nor drops the bundle in force, and a daemon that starts on it holds writes", async () => {
+    let good = true;
+    const s = await setup(() => ({ status: 200, body: good ? noShell() : { orgId: "o" } }));
+    const outcomes: Array<[unknown, string]> = [];
+    const bundle = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog(), onOutcome: (o, edge) => outcomes.push([o, edge.loginTag]) });
     cleanups.push(() => bundle.stop());
-    await Bun.sleep(120);
-    expect(backend.seen.length).toBeGreaterThanOrEqual(2);
+    await bundle.refresh();
+    good = false;
+    expect((await bundle.refresh()).kind).toBe("failed");
+    expect(bundle.current()?.policies.map((p) => p.name)).toEqual(["No shell"]);
+    expect(bundle.agentMissing()).toBe(false);
+    const restarted = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog(), revalidateMs: 60_000 });
+    cleanups.push(() => restarted.stop());
+    expect(() => restarted.current()).not.toThrow();
+    expect(restarted.current()).toBeNull();
+    expect(restarted.agentMissing()).toBe(true);
+    expect(outcomes.every(([, tag]) => tag === s.edgeFor("ak_test_1")?.loginTag)).toBe(true);
+  });
+
+  test("polls on its own timer", async () => {
+    const s = await setup(() => ({ status: 200, body: bundleOf([]) }));
+    const bundle = createPolicyBundle({ edge: () => s.edgeFor("ak_test_1"), dataDir: s.dir, log: memoryLog(), revalidateMs: 20 });
+    cleanups.push(() => bundle.stop());
+    await Bun.sleep(200);
+    expect(s.fetches().length).toBeGreaterThanOrEqual(2);
   });
 });

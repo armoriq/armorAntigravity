@@ -69,7 +69,7 @@ function stubBackend() {
         return Response.json({ orgId: "org-1", userId: "user-1" });
       }
       if (health.now === "down") return new Response("", { status: 503 });
-      if (route === "GET /policy/bundles/current") return Response.json(bundle.now, { headers: { ETag: `"${Bun.hash(JSON.stringify(bundle.now))}"` } });
+      if (route === "GET /v1/policy/bundle") return Response.json(bundle.now, { headers: { ETag: `"${Bun.hash(JSON.stringify(bundle.now))}"` } });
       if (route === "GET /policies/profiles/active" && profile.failing) {
         await Bun.sleep(profile.delayMs);
         return new Response("", { status: 500 });
@@ -215,7 +215,7 @@ function v2Bundle(name: string, rules: string, sections = "") {
 test("a v2 policy blocks through agd-hook with its name, v1 still applies where v2 is silent, and rows record the deciding source", async () => {
   backend.bundle.now = v2Bundle("No shell", "      run_command: block\n");
   daemon = await signedInDaemon();
-  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/bundle"));
   await Bun.sleep(100);
   const r3 = captured();
   const at = (seq: number): Capture => {
@@ -244,7 +244,7 @@ test("native hook applies a v2 folder rule to direct reads and shell operands", 
     '  files:\n    deny: ["**/private fixtures/**"]\n',
   );
   daemon = await signedInDaemon();
-  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/bundle"));
   const captures = captured();
   const shell = captures.get(3);
   const mcp = captures.get(35);
@@ -409,7 +409,7 @@ test("a workspace mode the backend never confirmed blocks non-read calls until i
 test("a bundle that does not list this agent blocks non-read calls in Block, and only there", async () => {
   backend.bundle.now = { orgId: "org-1", agents: [] };
   daemon = await signedInDaemon();
-  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/bundle"));
   await Bun.sleep(100);
   const r3 = captured();
   expect(await hook(r3.get(19)!)).toEqual({ decision: "allow" });
@@ -418,7 +418,7 @@ test("a bundle that does not list this agent blocks non-read calls in Block, and
 
   backend.mode.now = "shadow";
   daemon = await signedInDaemon();
-  await until(() => backend.seen.filter((r) => r.path === "/policy/bundles/current").length >= 2);
+  await until(() => backend.seen.filter((r) => r.path === "/v1/policy/bundle").length >= 2);
   await Bun.sleep(100);
   expect(await hook(r3.get(3)!)).toEqual({ decision: "allow" });
 }, 60_000);
@@ -427,7 +427,7 @@ test("a Quiet workspace: every captured call runs, nothing reaches the agent, an
   backend.mode.now = "shadow";
   backend.bundle.now = v2Bundle("No reads", "      view_file: block\n");
   daemon = await signedInDaemon();
-  await until(() => backend.seen.some((r) => r.path === "/policy/bundles/current"));
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/bundle"));
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("monitor");
   const r3 = captured();
