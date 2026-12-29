@@ -83,7 +83,7 @@ function stubBackend() {
         const rows = isRows(json) ? json.rows : [];
         return Response.json({ written: rows.length, failures: [] });
       }
-      if (route === "GET /observability/policy/lease") return Response.json({ captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+      if (route === "GET /v1/telemetry/lease") return Response.json({ captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
       if (route === "POST /v1/traces") return Response.json({});
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },

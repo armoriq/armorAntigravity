@@ -1,6 +1,6 @@
 import { toAuditRow, type Decision, type Session, type SessionID } from "@armorantigravity/core";
 import type { HookPayload } from "@armorantigravity/protocol";
-import type { SpooledSpanBatch } from "@armoriq/sdk";
+import type { SpooledSpanBatch } from "@armoriq/sdk-dev";
 import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -29,7 +29,7 @@ function spans(dataDir: string) {
 test("audit, usage, latency and traces all carry the raw conversationId as the session id", async () => {
   const backend = usageBackend({
     "POST /v1/audit": (r) => ({ body: { written: 1, failures: [] as unknown[], rows: r.body } }),
-    "GET /observability/policy/lease": () => ({ body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
+    "GET /v1/telemetry/lease": () => ({ body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
     "POST /v1/traces": () => ({ status: 503, body: {} }),
     "GET /v1/account/device-history": () => ({ body: { requestId: null, requestedAt: null } }),
   });
