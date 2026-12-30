@@ -11,8 +11,8 @@ let dataDir: string;
 const NOW = Date.parse("2026-12-30T10:00:00.000Z");
 let shown: string[] = [];
 const answering = (answer: DialogAnswer) => (text: string) => (shown.push(text), answer);
-const human: Omit<PolicyContext, "dataDir"> = { interactive: true, now: NOW, dialog: answering("apply") };
-const agent: Omit<PolicyContext, "dataDir"> = { interactive: false, now: NOW, dialog: answering("apply") };
+const human: Omit<PolicyContext, "dataDir"> = { interactive: true, now: NOW, dialog: answering("apply"), env: {} };
+const agent: Omit<PolicyContext, "dataDir"> = { interactive: false, now: NOW, dialog: answering("apply"), env: {} };
 const run = (line: string, who = human) => runPolicyCommand(parsePolicyArgs(line.split(" ").filter(Boolean)), { dataDir, ...who });
 const policyFile = () => path.join(dataDir, "policy.json");
 const pendingFile = () => path.join(dataDir, "policy-pending.json");
@@ -202,6 +202,42 @@ describe("staging and confirm", () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain("is not valid JSON");
     expect(readFileSync(policyFile(), "utf8")).toBe("{ nope");
+  });
+
+  test("a tool name outside letters, digits and _ . * : - is refused", () => {
+    for (const name of ["run_command\n+ policy9: allow *", "run\u0441ommand", "a b"]) {
+      const result = runPolicyCommand(parsePolicyArgs(["add", "deny", name]), { dataDir, ...human });
+      expect(result.code).toBe(2);
+      expect(result.output).toContain("is not a tool name");
+      expect(result.output).not.toContain("\n");
+    }
+    expect(existsSync(pendingFile())).toBe(false);
+    expect(run("add deny mcp_github:create_issue").code).toBe(0);
+  });
+
+  test("the dialog escapes control and non-ASCII characters from a hand-written proposal", () => {
+    const id = proposalId(run("add deny run_command").output);
+    const pending = JSON.parse(readFileSync(pendingFile(), "utf8"));
+    pending.proposed.statements[1].action.eq = "x\nNo other changes.\n- policy1: deny write_to_file";
+    pending.reason = "add\rdeny x";
+    pending.proposalHash = canonicalPolicyHash(normalizePolicyIr(pending.proposed, ANTIGRAVITY_TOOLS.native));
+    writeFileSync(pendingFile(), JSON.stringify(pending));
+    run(`confirm ${id}`, { ...human, dialog: answering("cancel") });
+    const text = shown.at(-1) ?? "";
+    expect(text).toContain("+ policy1: deny x\\u{a}No other changes.\\u{a}- policy1: deny write_to_file");
+    expect(text).toContain(`Proposal ${id}: add\\u{d}deny x`);
+    expect(text.split("\n").filter((l) => l.startsWith("- ") || l.startsWith("+ "))).toHaveLength(1);
+  });
+
+  test("confirm refuses to open the dialog when a preload variable is set", () => {
+    const id = proposalId(run("add deny run_command").output);
+    for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"]) {
+      const result = run(`confirm ${id}`, { ...human, env: { [name]: "--require /tmp/x.js" } });
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(`${name} is set`);
+    }
+    expect(shown).toHaveLength(0);
+    expect(existsSync(policyFile())).toBe(false);
   });
 
   test("an unchanged proposal is not staged", () => {

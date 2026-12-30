@@ -27,19 +27,43 @@ export function guardPaths(home: string): string[] {
   ];
 }
 
+const SHIM = "armorantigravity";
+const SHIM_COMMANDS = new Set(["install", "uninstall", "login", "status", "policy", "mcp", "version", "--version", "help", "--help", "-h"]);
+const POLICY_VERBS = new Set(["list", "view", "add", "remove", "reset", "default", "template", "cancel", "help"]);
+const COPIERS = new Set(["cp", "ln", "mv", "install", "rsync", "ditto", "dd", "cat", "tee", "scp", "tar", "zip", "cpio", "link"]);
+const DEFINERS = new Set(["alias", "function"]);
+const PLAIN_WORD = /^(\[{1,2}|[A-Za-z0-9_./~-]+)$/;
+
+const isShimWord = (word: string): boolean => {
+  const base = path.basename(word.toLowerCase());
+  return base === SHIM || (base === "cli.js" && word.toLowerCase().includes(SHIM));
+};
+
+function shimAt(argv: readonly string[]): number {
+  if (isShimWord(argv[0] ?? "")) return 0;
+  if (!INTERPRETERS.has(path.basename(argv[0] ?? ""))) return -1;
+  const script = argv.findIndex((w, i) => i > 0 && !w.startsWith("-"));
+  return script > 0 && isShimWord(argv[script] ?? "") ? script : -1;
+}
+
 function runsPolicyConfirm(command: string, home: string): boolean {
+  const lower = command.toLowerCase();
+  if (!lower.includes(SHIM)) return false;
   const parsed = parseShell(command, { cwd: null, home });
-  if (!parsed.ok) {
-    const lower = command.toLowerCase();
-    const at = lower.indexOf("armorantigravity");
-    const policy = at < 0 ? -1 : lower.indexOf("policy", at);
-    return policy >= 0 && lower.indexOf("confirm", policy) >= 0;
-  }
+  if (!parsed.ok) return true;
   return parsed.segments.some((seg) => {
-    const words = seg.raw.map((w) => w.toLowerCase());
-    const at = words.findIndex((w) => path.basename(w) === "armorantigravity");
-    const rest = words.slice(at + 1).filter((w) => !w.startsWith("-"));
-    return at >= 0 && rest[0] === "policy" && rest[1] === "confirm";
+    if (seg.argv.length === 0) return false;
+    const program = path.basename(seg.argv[0] ?? "");
+    if (DEFINERS.has(program)) return true;
+    if (program === "set" && seg.argv.slice(1).some((w) => !/^[-+][A-Za-z]+$/.test(w))) return true;
+    if (!PLAIN_WORD.test(seg.argv[0] ?? "")) return true;
+    if (COPIERS.has(program) && seg.argv.slice(1).some(isShimWord)) return true;
+    const at = shimAt(seg.argv);
+    if (at < 0) return false;
+    if (seg.stdin) return true;
+    const [sub = "", verb = ""] = seg.argv.slice(at + 1).map((w) => w.toLowerCase());
+    if (!SHIM_COMMANDS.has(sub)) return true;
+    return sub === "policy" && !POLICY_VERBS.has(verb);
   });
 }
 
@@ -386,11 +410,12 @@ export function checkGuard(call: MappedCall, ctx: GuardContext): GuardViolation 
     case "shell": {
       const command = str(call.args.command);
       if (command === null) return null;
-      if (runsPolicyConfirm(command, ctx.home)) {
-        return { path: "armorantigravity policy confirm", reason: `${call.name} may not apply an ArmorIQ policy change; only the user can, by running armorantigravity policy confirm in their own terminal` };
-      }
       const hit = shellWritesGuard(command, str(call.args.workdir) ?? ctx.workspace, ctx);
-      return hit ? deny(hit) : null;
+      if (hit) return deny(hit);
+      if (runsPolicyConfirm(command, ctx.home)) {
+        return { path: "armorantigravity policy confirm", reason: `${call.name} may not apply an ArmorIQ policy change; only the user can, by running armorantigravity policy confirm in their own terminal and approving the dialog it opens` };
+      }
+      return null;
     }
     case "write": {
       const files = [str(call.args.filePath)].filter((f): f is string => f !== null);

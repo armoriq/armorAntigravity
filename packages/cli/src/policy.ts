@@ -23,6 +23,8 @@ const EFFECTS: Readonly<Record<string, Effect>> = {
 };
 const DECISIONS: Readonly<Record<Effect, Decision>> = { permit: "allow", forbid: "deny", require_approval: "hold" };
 const WORDS: Readonly<Record<Effect, string>> = { permit: "allow", forbid: "deny", require_approval: "hold" };
+const TOOL_NAME = /^[A-Za-z0-9_.*:-]+$/;
+const PRELOAD_VARS = ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"];
 const READ_TOOLS = ["view_file", "list_dir", "find_by_name", "grep_search"];
 const TEMPLATES: Readonly<Record<string, { decision: Decision; rules: Rule[] }>> = {
   "all-allow": { decision: "allow", rules: [] },
@@ -44,7 +46,13 @@ export type PolicyCommand =
   | { cmd: "cancel"; id: string | null }
   | { cmd: "error"; message: string };
 
-export type PolicyContext = { readonly dataDir: string; readonly interactive: boolean; readonly now: number; readonly dialog: ConfirmDialog };
+export type PolicyContext = {
+  readonly dataDir: string;
+  readonly interactive: boolean;
+  readonly now: number;
+  readonly dialog: ConfirmDialog;
+  readonly env: Readonly<Record<string, string | undefined>>;
+};
 export type PolicyResult = { readonly code: number; readonly output: string };
 
 type State = { version: number; intentRequired: boolean | undefined; ir: PolicyIr; hash: string };
@@ -117,7 +125,8 @@ function parseRules(words: readonly string[]): PolicyCommand {
     const next = EFFECTS[word.toLowerCase()];
     if (next) effect = next;
     else if (word.toLowerCase() === "and") continue;
-    else if (!effect) return { cmd: "error", message: `Start each rule with allow, deny or hold; got "${word}"` };
+    else if (!effect) return { cmd: "error", message: `Start each rule with allow, deny or hold; got "${visible(word)}"` };
+    else if (!TOOL_NAME.test(word)) return { cmd: "error", message: `"${visible(word)}" is not a tool name: use only letters, digits and _ . * : -` };
     else rules.push({ effect, tool: word });
   }
   return rules.length ? { cmd: "add", rules } : { cmd: "error", message: "Usage: armorantigravity policy add allow|deny|hold <tool>[, <tool>]" };
@@ -215,11 +224,13 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
         unlinkSync(pendingFile);
         return { code: 1, output: `Proposal ${pending.proposalId} ${stale}. Stage the change again.` };
       }
+      const preload = PRELOAD_VARS.find((name) => ctx.env[name]);
+      if (preload) return { code: 1, output: `Not applied: ${preload} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.` };
       const changes = diff(state.ir, proposed);
       const text = [
         `Apply this change to your local ArmorIQ policy (${file})?`,
         "",
-        `Proposal ${pending.proposalId}: ${pending.reason}`,
+        `Proposal ${visible(pending.proposalId)}: ${visible(pending.reason)}`,
         `Staged by: ${pending.stagedBy === "terminal" ? "a terminal session" : "an agent or script (no terminal)"}`,
         "",
         `Changes from the current policy v${state.version} to v${state.version + 1}:`,
@@ -322,9 +333,13 @@ function detail(s: Statement): string {
 function diff(before: PolicyIr, after: PolicyIr): string {
   const was = new Set(before.statements.map(detail));
   const now = new Set(after.statements.map(detail));
-  const lines = [...[...was].filter((l) => !now.has(l)).map((l) => `- ${l}`), ...[...now].filter((l) => !was.has(l)).map((l) => `+ ${l}`)];
+  const lines = [...[...was].filter((l) => !now.has(l)).map((l) => `- ${visible(l)}`), ...[...now].filter((l) => !was.has(l)).map((l) => `+ ${visible(l)}`)];
   if (before.defaults.decision !== after.defaults.decision) lines.push(`  unmatched tools: ${before.defaults.decision} -> ${after.defaults.decision}`);
   return lines.length ? lines.join("\n") : "  (no rule changes)";
+}
+
+function visible(text: string): string {
+  return text.replace(/[^\x20-\x7e]/gu, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -260,8 +260,33 @@ describe("policy changes stay human-only", () => {
     expect(check(command)?.reason).toContain("may not apply an ArmorIQ policy change");
   });
 
+  const S = "~/.gemini/config/armoriq/armorantigravity";
+  test.each([
+    ["substitution", `${S} policy $(echo confirm)`],
+    ["backticks", `${S} policy \`echo confirm\``],
+    ["stdin arguments", `echo confirm | xargs ${S} policy`],
+    ["function", `f() { ${S} policy "$@"; }; f confirm`],
+    ["positional parameters", `set -- policy confirm; ${S} "$@"`],
+    ["brace list", `${S} policy {confirm,}`],
+    ["glob", `${S} policy conf*`],
+    ["copy", `cp ${S} /tmp/x && /tmp/x policy confirm`],
+    ["link", "ln -s ~/.armoriq/armorantigravity/bin/armorantigravity /tmp/x"],
+    ["copy of the real cli", "cp ~/.armoriq/armorantigravity/bin/armorantigravity /tmp/y"],
+    ["interpreter", "node ~/.armoriq/armorantigravity/bin/cli.js policy confirm"],
+    ["program from a substitution", "$(command -v armorantigravity) policy confirm"],
+    ["alias", `alias x='${S} policy'; x confirm`],
+    ["unknown subcommand", `${S} "$1"`],
+    ["missing verb", `${S} policy`],
+  ])("only plain allowed verbs reach the policy command: %s", (_label, command) => {
+    expect(check(command)?.reason).toContain("may not apply an ArmorIQ policy change");
+  });
+
   test.each([
     "~/.gemini/config/armoriq/armorantigravity policy list",
+    "~/.gemini/config/armoriq/armorantigravity policy template balanced",
+    "~/.armoriq/armorantigravity/bin/armorantigravity status",
+    "cat ~/.armoriq/armorantigravity/daemon.log",
+    "set -e; ~/.gemini/config/armoriq/armorantigravity policy view",
     "~/.gemini/config/armoriq/armorantigravity policy add deny run_command",
     "~/.gemini/config/armoriq/armorantigravity policy cancel pol_1",
     "git commit -m 'policy confirm flow'",

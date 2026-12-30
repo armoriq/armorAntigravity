@@ -19,7 +19,7 @@ curl -fsSL https://armoriq.ai/install_armorantigravity.sh | bash -s -- --uninsta
 
 `~/.armoriq/armorantigravity/bin/armorantigravity status` shows the login, the daemon, the update state and which Antigravity surfaces were found.
 
-`armorantigravity policy list|view|add|remove|reset|default|template|confirm|cancel` manages the local policy in `~/.armoriq/armorantigravity/policy.json`. In Antigravity, `/armor <command>` asks the agent to run it. Changes are only staged: you apply one by running `armorantigravity policy confirm <id>` in your own terminal, and ArmorIQ blocks the agent from running confirm. Your workspace policy from the ArmorIQ console still applies, and for each tool call the stricter of the two decisions wins.
+`armorantigravity policy list|view|add|remove|reset|default|template|confirm|cancel` manages the local policy in `~/.armoriq/armorantigravity/policy.json`. In Antigravity, `/armor <command>` asks the agent to run it. Changes are only staged: you apply one by running `armorantigravity policy confirm <id>` in your own terminal and clicking Apply in the system dialog it opens, which shows the full change. That dialog is the control: nothing is written until you click Apply, so cancel any dialog you did not ask for. ArmorIQ also tries to stop the agent from running confirm, but that check reads shell commands and is best effort. Tool names may contain only letters, digits and `_ . * : -`. Your workspace policy from the ArmorIQ console still applies, and for each tool call the stricter of the two decisions wins.
 
 ### Antigravity plugin
 

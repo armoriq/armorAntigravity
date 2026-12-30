@@ -185,7 +185,7 @@ async function cmdLogin(args: string[]): Promise<number> {
 function cmdPolicy(args: string[]): number {
   const dataDir = path.join(resolveArmoriqDir(process.env, home), PRODUCT);
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const result = runPolicyCommand(parsePolicyArgs(args), { dataDir, interactive, now: Date.now(), dialog: nativeConfirmDialog() });
+  const result = runPolicyCommand(parsePolicyArgs(args), { dataDir, interactive, now: Date.now(), dialog: nativeConfirmDialog(), env: process.env });
   (result.code === 0 ? console.log : console.error)(result.output);
   return result.code;
 }
