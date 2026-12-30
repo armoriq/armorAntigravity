@@ -3,8 +3,9 @@ import { z } from "zod";
 
 export const SERVER_NAME = "armoriq";
 export const OUTCOME_WAIT_MS = 3000;
+export const DELEGATE_WAIT_MS = 12_000;
 
-export type AskDaemon = (tool: string, args: Record<string, unknown>) => Promise<string | null>;
+export type AskDaemon = (tool: string, args: Record<string, unknown>, waitMs: number) => Promise<string | null>;
 
 // The hook handles every call before it reaches this server; reaching the fallback means it did not.
 export const NO_OUTCOME =
@@ -18,7 +19,7 @@ const stepsArg = z.union([z.array(z.unknown()), z.string()]);
 export function createServer(askDaemon: AskDaemon, version: string): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version });
   const answer = (tool: string) => async (args: Record<string, unknown>) => {
-    const text = (await askDaemon(tool, args).catch(() => null)) ?? NO_OUTCOME;
+    const text = (await askDaemon(tool, args, tool === "trust_delegate" ? DELEGATE_WAIT_MS : OUTCOME_WAIT_MS).catch(() => null)) ?? NO_OUTCOME;
     return { content: [{ type: "text" as const, text }] };
   };
 
@@ -63,12 +64,12 @@ export function createServer(askDaemon: AskDaemon, version: string): McpServer {
     "trust_delegate",
     {
       description:
-        "Issue a subtree-bounded child token plus a Merkle inclusion proof. The sub-agent receives authority confined to the named subtree path.",
+        "Issue a subtree-bounded child token. The sub-agent receives authority confined to the named subtree path.",
       inputSchema: {
-        delegatePublicKey: z.string().min(1).describe("Public key of the sub-agent that will hold the child token"),
         subtreePath: z.string().min(1).describe("Plan subtree this delegation covers, e.g. /steps/[1]"),
         validitySeconds: z.number().int().positive().optional().describe("Override the default validity"),
-        targetAgent: z.string().optional().describe("Human-readable label for the sub-agent"),
+        delegateAgentId: z.string().optional().describe("Names the child token's agent"),
+        delegateApiKeyId: z.string().optional().describe("The child's key, an active key of your org; defaults to yours"),
       },
     },
     answer("trust_delegate"),

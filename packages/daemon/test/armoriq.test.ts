@@ -54,7 +54,9 @@ function stubBackend() {
   const mcp = { servers: [] as string[] };
   const planCheck: { now: Record<string, unknown> } = { now: { validated: false } };
   const minted = () => Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", jwt_token: "jwt", expires_at: new Date(Date.now() + 3_600_000).toISOString(), policy_validation: planCheck.now });
-  const tokens: { answer: () => Response | Promise<Response> } = { answer: minted };
+  const tokens: { answer: (req: Request) => Response | Promise<Response> } = { answer: minted };
+  const delegation = { delayMs: 0 };
+  const revocation = { held: Promise.resolve() };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -82,8 +84,12 @@ function stubBackend() {
         return new Response("", { status: 500 });
       }
       if (route === "GET /v1/policy/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
-      if (route === "POST /v1/tokens") return tokens.answer();
-      if (route === "POST /v1/trust/revoke") return Response.json({ revoked: true });
+      if (route === "POST /v1/tokens") return tokens.answer(req);
+      if (route === "POST /v1/trust/delegate") {
+        await Bun.sleep(delegation.delayMs);
+        return Response.json({ trustId: "trust-wiring-1", delta: "delta", jwt_token: "jwt-child" });
+      }
+      if (route === "POST /v1/trust/revoke") return revocation.held.then(() => Response.json({ revoked: true }));
       if (route === "POST /v1/audit") {
         const rows = isRows(json) ? json.rows : [];
         return Response.json({ written: rows.length, failures: [] });
@@ -95,7 +101,7 @@ function stubBackend() {
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, delegation, revocation, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -118,12 +124,12 @@ async function hook(c: Capture): Promise<unknown> {
 }
 
 // The request the intent MCP server (packages/mcp daemon-client.ts) sends after the hook allowed its call.
-function mcpOutcome(socket: string, tool: string, args: unknown): Promise<unknown> {
+function mcpOutcome(socket: string, tool: string, args: unknown, waitMs = 1000): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const conn = createConnection(socket);
     let buffer = "";
     conn.setEncoding("utf8");
-    conn.on("connect", () => conn.write(`${JSON.stringify({ v: PROTOCOL_VERSION, id: "mcp-1", kind: "mcp_outcome", tool, args, waitMs: 1000 })}\n`));
+    conn.on("connect", () => conn.write(`${JSON.stringify({ v: PROTOCOL_VERSION, id: "mcp-1", kind: "mcp_outcome", tool, args, waitMs })}\n`));
     conn.on("data", (chunk: string) => {
       buffer += chunk;
       const nl = buffer.indexOf("\n");
@@ -655,6 +661,10 @@ async function registered(plan: unknown, stepIdx: number): Promise<unknown> {
 
 const SHELL_PLAN = { goal: "Run the build", steps: [{ tool: "run_command", arguments: {} }] };
 const tokenBodies = () => backend.seen.filter((r) => r.path === "/v1/tokens").map((r) => r.body);
+const trail = () =>
+  backend.seen
+    .filter((r) => r.path === "/v1/tokens" || r.path === "/v1/trust/revoke")
+    .map((r) => [r.path, r.headers.get("x-api-key"), (r.body as { reason?: string; plan?: { goal: string } }).reason ?? (r.body as { plan: { goal: string } }).plan.goal]);
 
 test("a mint held past the register wait answers pending and denies intent_token_pending, and a plan registered meanwhile is the one minted", async () => {
   daemon = await signedInDaemon();
@@ -721,4 +731,113 @@ test("trust_revoke clears the plan and revokes its token with cascade, and shutd
     { token: "jwt", planId: "plan-wiring-1", reason: "armoriq-agd shutting down", cascade: true },
   ]);
   expect(tokenBodies()).toHaveLength(2);
+}, 60_000);
+
+test("trust_delegate is allowed at the hook at once, sends the store token and options, and the MCP outcome carries the trust id once the 4 s delegate returns", async () => {
+  daemon = await signedInDaemon();
+  backend.delegation.delayMs = 4_000;
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  const args = { subtreePath: "/steps/[0]", validitySeconds: 600, delegateApiKeyId: "key-2", delegateAgentId: "child-agent" };
+  const allowed = await timed(hook(registerOf(args, 41, "trust_delegate")));
+  expect(allowed.value).toEqual({ decision: "allow" });
+  expect(allowed.ms).toBeLessThan(3_000);
+  const answer = await timed(mcpOutcome(daemon.paths.socket, "trust_delegate", args, 12_000));
+  expect(answer.value).toEqual({ v: 1, id: "mcp-1", text: "Delegation issued. trustId=trust-wiring-1 subtreePath=/steps/[0]. A delegated token came back for the sub-agent." });
+  expect(answer.ms).toBeGreaterThan(1_000);
+  expect(backend.seen.filter((r) => r.path === "/v1/trust/delegate").map((r) => r.body)).toEqual([{ token: "jwt", planId: "plan-wiring-1", ...args }]);
+}, 60_000);
+
+test("a login change revokes the old token under the old key, mints the live plan under the new key, and denies intent_token_pending until it lands", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "allow" });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  backend.tokens.answer = async (req) => {
+    if (req.headers.get("x-api-key") === "ak_test_second") await held;
+    return backend.minted();
+  };
+  saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_second", email: "second@example.com", userId: "user-2", orgId: "org-1" });
+  await until(() => trail().length === 3, 10_000);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_token_pending]") });
+  release();
+  let after = await hook(captured().get(3)!);
+  for (let i = 0; i < 50 && JSON.stringify(after).includes("[intent_token_pending]"); i++) {
+    await Bun.sleep(100);
+    after = await hook(captured().get(3)!);
+  }
+  expect(after).toEqual({ decision: "allow" });
+  expect(trail()).toEqual([
+    ["/v1/tokens", "ak_test_wiring", SHELL_PLAN.goal],
+    ["/v1/trust/revoke", "ak_test_wiring", "armorantigravity login changed"],
+    ["/v1/tokens", "ak_test_second", SHELL_PLAN.goal],
+  ]);
+}, 60_000);
+
+test("a hook after a login change is decided at once while the old login's revoke hangs, and the old token is not used", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  backend.revocation.held = held;
+  backend.tokens.answer = async () => held.then(() => backend.minted());
+  try {
+    saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_second", email: "second@example.com", userId: "user-2", orgId: "org-1" });
+    await until(() => trail().some(([route]) => route === "/v1/trust/revoke"), 10_000);
+    const decided = await timed(hook(captured().get(3)!));
+    expect(decided.value).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_token_pending]") });
+    expect(decided.ms).toBeLessThan(2_000);
+  } finally {
+    release();
+  }
+}, 60_000);
+
+test("logging out and back in re-pends the live plan under the login, so its calls deny intent_token_pending and then run", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "allow" });
+  rmSync(path.join(sandbox.home, ".armoriq", "credentials.json"));
+  await until(() => trail().length === 2, 10_000);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  backend.tokens.answer = async () => {
+    await held;
+    return backend.minted();
+  };
+  saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
+  await until(() => trail().length === 3, 10_000);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_token_pending]") });
+  release();
+  let after = await hook(captured().get(3)!);
+  for (let i = 0; i < 50 && JSON.stringify(after).includes("[intent_token_pending]"); i++) {
+    await Bun.sleep(100);
+    after = await hook(captured().get(3)!);
+  }
+  expect(after).toEqual({ decision: "allow" });
+  expect(trail()).toEqual([
+    ["/v1/tokens", "ak_test_wiring", SHELL_PLAN.goal],
+    ["/v1/trust/revoke", "ak_test_wiring", "armorantigravity login changed"],
+    ["/v1/tokens", "ak_test_wiring", SHELL_PLAN.goal],
+  ]);
+}, 60_000);
+
+test("a mint for the old login still in flight at a login change is revoked under the old key once it lands", async () => {
+  daemon = await signedInDaemon();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  backend.tokens.answer = async (req) => {
+    if (req.headers.get("x-api-key") === "ak_test_wiring") await held;
+    return backend.minted();
+  };
+  expect(await registered(SHELL_PLAN, 40)).toContain("ArmorIQ is still issuing the intent token");
+  saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_second", email: "second@example.com", userId: "user-2", orgId: "org-1" });
+  await until(() => trail().length === 2, 10_000);
+  release();
+  await until(() => trail().length === 3, 10_000);
+  expect(trail()).toEqual([
+    ["/v1/tokens", "ak_test_wiring", SHELL_PLAN.goal],
+    ["/v1/tokens", "ak_test_second", SHELL_PLAN.goal],
+    ["/v1/trust/revoke", "ak_test_wiring", "armorantigravity login changed"],
+  ]);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "allow" });
 }, 60_000);

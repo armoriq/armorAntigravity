@@ -1,6 +1,6 @@
 import type { Surface } from "@armorantigravity/protocol";
 import type { IntentToken } from "@armoriq/sdk-dev";
-import type { BuiltPlan } from "@armoriq/sdk-dev/plugin";
+import type { BuiltPlan, DelegateOptions, DelegateResult } from "@armoriq/sdk-dev/plugin";
 import type { SurfaceStore } from "./store.ts";
 
 export type Mode = "enforce" | "monitor";
@@ -52,6 +52,7 @@ export interface IntentKeeper {
   store(surface: Surface): SurfaceStore;
   kick(): Promise<void>;
   revoke(token: IntentToken, reason: string): Promise<void>;
+  delegate(token: IntentToken, opts: DelegateOptions): Promise<DelegateResult>;
 }
 
 export interface Login {
@@ -69,24 +70,10 @@ export interface Minted {
   readonly token: Token;
 }
 
-export interface DelegateRequest {
-  readonly delegatePublicKey: string;
-  readonly subtreePath: string;
-  readonly validitySeconds?: number;
-  readonly targetAgent?: string;
-}
-
-export interface Delegation {
-  readonly trustId: string | null;
-  readonly subtreeRoot: string;
-  readonly inclusionProofLength: number;
-}
-
 export interface IntentBackend {
   mint(login: Login, plan: Draft, contextId: string): Promise<CallResult<Minted>>;
   reanchor(login: Login, planId: string, plan: Draft, reason: string): Promise<CallResult<{ readonly trustId: string | null }>>;
   revoke(login: Login, planId: string, reason: string): Promise<CallResult<void>>;
-  delegate(login: Login, planId: string, request: DelegateRequest): Promise<CallResult<Delegation>>;
 }
 
 export type PolicyEffect = "permit" | "forbid" | "require_approval";

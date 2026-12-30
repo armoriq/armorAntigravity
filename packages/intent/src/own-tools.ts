@@ -1,10 +1,10 @@
 import type { IntentToken } from "@armoriq/sdk-dev";
-import { messageTrigger, planHashOf, toPendingReanchor, type SessionRecord } from "@armoriq/sdk-dev/plugin";
+import { planHashOf, toPendingReanchor, type DelegateOptions, type SessionRecord } from "@armoriq/sdk-dev/plugin";
 import { createHash } from "node:crypto";
 import { isPlainObject, mcpPart } from "./plan.ts";
 import type { Conversation, Registry } from "./registry.ts";
 import { parsePlan } from "./stated.ts";
-import { tokenOf, writeState, type SurfaceStore } from "./store.ts";
+import { pendingFor, tokenOf, writeState, type SurfaceStore } from "./store.ts";
 import { AGENT_ID, CLIENT_ID, conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type Draft, type IntentKeeper, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
 
 export const OWN_TOOLS = ["register_intent_plan", "trust_reanchor", "trust_revoke", "trust_delegate", "policy_read"] as const;
@@ -16,7 +16,7 @@ export const OWN_TOOL_ARGS: Readonly<Record<OwnTool, readonly string[]>> = {
   register_intent_plan: ["goal", "steps", "plan", "reason"],
   trust_reanchor: ["updatedPlan", "reason"],
   trust_revoke: ["reason"],
-  trust_delegate: ["delegatePublicKey", "subtreePath", "validitySeconds", "targetAgent"],
+  trust_delegate: ["subtreePath", "validitySeconds", "delegateApiKeyId", "delegateAgentId"],
   policy_read: ["tool"],
 };
 
@@ -109,6 +109,8 @@ export interface OwnTools {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
+type Ran = string | { readonly now: string; readonly later: Promise<string> };
+
 export function createOwnTools(deps: OwnToolDeps): OwnTools {
   const { registry, log } = deps;
   const now = deps.now ?? Date.now;
@@ -146,9 +148,9 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     const record = conv && keeper ? keeper.store(conv.ref.surface).peek(conv.ref.conversationId) : null;
     const plan = conv?.plan;
     if (!conv || !plan || !keeper || !record || !mintedForOther(record, plan)) return tokenOf(record, now());
-    const repend = (r: SessionRecord) => (!registering.has(conv.key) && registry.get(conv.key)?.plan === plan && mintedForOther(r, plan) ? { ...r, state: pendingState(plan, conv.turn) } : r);
+    const repend = (r: SessionRecord) => (!registering.has(conv.key) && registry.get(conv.key)?.plan === plan && mintedForOther(r, plan) ? { ...r, state: pendingFor(plan, conv.turn) } : r);
     void writeState(keeper.store(conv.ref.surface), conv.ref.conversationId, repend).then(() => keeper.kick()).catch((error) => log.warn("re-pending a replaced plan failed", { error: String(error) }));
-    return tokenOf({ ...record, state: pendingState(plan, conv.turn) }, now());
+    return tokenOf({ ...record, state: pendingFor(plan, conv.turn) }, now());
   }
 
   async function register(conv: Conversation, raw: unknown, reason: string): Promise<string> {
@@ -196,7 +198,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
 
   async function issue(keeper: IntentKeeper, store: SurfaceStore, conv: Conversation, plan: Plan, revising: { plan: Plan; token: IntentToken } | null, reason: string): Promise<string> {
     const id = conv.ref.conversationId;
-    const pending = pendingState(plan, conv.turn);
+    const pending = pendingFor(plan, conv.turn);
     const written = await writeState(store, id, (r) => ({
       ...r,
       state: revising && (r.state.kind === "active" || r.state.kind === "pending_reanchor") ? { ...toPendingReanchor(r.state, plan.stated), mint: pending.mint } : pending,
@@ -263,7 +265,39 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     return lines.join("\n");
   }
 
-  async function run(conv: Conversation, tool: OwnTool, args: Record<string, unknown>): Promise<string> {
+  function delegateCall(conv: Conversation, args: Record<string, unknown>): Ran {
+    if (conv.parent !== null) return "This is a subagent conversation; only the parent conversation can delegate its plan.";
+    const subtreePath = str(args.subtreePath);
+    if (!subtreePath.trim()) return 'Delegate rejected: pass a "subtreePath", such as /steps/[0].';
+    const { validitySeconds, delegateApiKeyId, delegateAgentId } = args;
+    if (validitySeconds !== undefined && !(typeof validitySeconds === "number" && Number.isInteger(validitySeconds) && validitySeconds > 0)) {
+      return 'Delegate rejected: "validitySeconds" must be a positive whole number.';
+    }
+    if ((delegateApiKeyId !== undefined && typeof delegateApiKeyId !== "string") || (delegateAgentId !== undefined && typeof delegateAgentId !== "string")) {
+      return 'Delegate rejected: "delegateApiKeyId" and "delegateAgentId" must be strings.';
+    }
+    const keeper = deps.keeper();
+    const state = conv.plan ? storeOf(conv)?.peek(conv.ref.conversationId)?.state : undefined;
+    const token = (state?.kind === "active" || state?.kind === "pending_reanchor") && tokenFor(conv)?.status === "active" ? state.token : null;
+    if (!keeper || !token) return "Delegate rejected: this conversation has no active intent token. Register a plan, wait for its token, then delegate.";
+    const opts: DelegateOptions = {
+      subtreePath,
+      ...(validitySeconds === undefined ? {} : { validitySeconds }),
+      ...(delegateApiKeyId === undefined ? {} : { delegateApiKeyId }),
+      ...(delegateAgentId === undefined ? {} : { delegateAgentId }),
+    };
+    const later = keeper.delegate(token, opts).then(
+      (result) => `Delegation issued. trustId=${result.trustId} subtreePath=${subtreePath}. ${result.delegatedToken ? "A delegated token came back for the sub-agent." : "No delegated token came back."}`,
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        log.warn("trust_delegate failed", { conversationId: conv.ref.conversationId, error: message });
+        return `Delegate failed: ${message.replace(/^Delegation failed: /, "")}. Continue within the registered plan.`;
+      },
+    );
+    return { now: "Delegation requested.", later };
+  }
+
+  async function run(conv: Conversation, tool: OwnTool, args: Record<string, unknown>): Promise<Ran> {
     switch (tool) {
       case "register_intent_plan": {
         const { reason, ...raw } = args;
@@ -275,8 +309,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       case "trust_revoke":
         return revoke(conv, str(args.reason));
       case "trust_delegate":
-        if (conv.parent !== null) return "This is a subagent conversation; only the parent conversation can delegate its plan.";
-        return "Delegate rejected: trust_delegate is not available in this version of ArmorIQ for Antigravity. Continue within the registered plan.";
+        return delegateCall(conv, args);
       case "policy_read":
         return policyRead(conv, str(args.tool));
       default: {
@@ -298,15 +331,20 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       const result = (async () => {
         const args = isPlainObject(rawArgs) ? rawArgs : {};
         const conv = registry.open(ref);
-        let text: string;
+        let ran: Ran;
         try {
-          text = await run(conv, tool, args);
+          ran = await run(conv, tool, args);
         } catch (error) {
           log.error("own tool failed", { tool, conversationId: ref.conversationId, error: String(error) });
-          text = `ArmorIQ could not process ${tool}: internal error. No state was changed.`;
+          ran = `ArmorIQ could not process ${tool}: internal error. No state was changed.`;
         }
-        publish(callDigest(tool, rawArgs), conversationKey(ref), text);
-        return text;
+        const digest = callDigest(tool, rawArgs);
+        if (typeof ran === "string") {
+          publish(digest, conversationKey(ref), ran);
+          return ran;
+        }
+        void ran.later.then((text) => publish(digest, conversationKey(ref), text));
+        return ran.now;
       })();
       if (onceKey) handled.set(onceKey, { result, at: now() });
       return result;
@@ -337,11 +375,6 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
 }
 
 const mintedForOther = (r: SessionRecord, plan: Plan) => ![null, plan.hash].includes("planHash" in r.state ? r.state.planHash : "plan" in r.state ? planHashOf(r.state.plan) : null);
-
-function pendingState(plan: Plan, turn: number) {
-  const trigger = messageTrigger({ userMessage: plan.goal, turn });
-  return { kind: "pending" as const, plan: plan.stated, planHash: plan.hash, mint: trigger ? { trigger } : {}, attempts: 0, nextAttemptAt: 0 };
-}
 
 function describeRegistered(plan: Plan, token: Token | null, isRevision: boolean): string {
   const intent = `Intent ${isRevision ? `revised (revision ${plan.revision})` : "registered"}: ${plan.steps.length} steps.`;

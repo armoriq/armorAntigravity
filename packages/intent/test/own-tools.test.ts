@@ -163,12 +163,33 @@ describe("registration rules", () => {
     expect(h.revokes()).toEqual([]);
   });
 
-  test("trust_delegate refuses without calling the backend", async () => {
+  test("trust_delegate sends the store token with the delegate options and publishes the trust id, never the child JWT", async () => {
     const h = harness();
+    const child = `${Buffer.from("{}").toString("base64url")}.${Buffer.from(JSON.stringify({ plan_id: "plan-1", exp: 1 })).toString("base64url")}.sig`;
+    h.answer("delegate", () => ({ status: 200, body: { trustId: "trust-d1", delta: "delta", jwt_token: child } }));
     await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
-    expect(await h.tools.handle(A, "trust_delegate", { delegatePublicKey: "k", subtreePath: "/steps/[0]" })).toBe(
-      "Delegate rejected: trust_delegate is not available in this version of ArmorIQ for Antigravity. Continue within the registered plan.",
+    const args = { subtreePath: "/steps/[0]", validitySeconds: 600, delegateApiKeyId: "key-2", delegateAgentId: "child-agent" };
+    expect(await h.tools.handle(A, "trust_delegate", { ...args, toolAction: "Delegating" }, 7)).toBe("Delegation requested.");
+    const text = await h.tools.outcome("trust_delegate", args, 5_000);
+    expect(text).toBe("Delegation issued. trustId=trust-d1 subtreePath=/steps/[0]. A delegated token came back for the sub-agent.");
+    expect(text).not.toContain(child);
+    expect(h.delegates()).toEqual([{ token: "jwt-1", planId: "plan-1", subtreePath: "/steps/[0]", validitySeconds: 600, delegateApiKeyId: "key-2", delegateAgentId: "child-agent" }]);
+  });
+
+  test("trust_delegate refuses bad arguments and a conversation with no token without calling the backend, and says why ArmorIQ refused", async () => {
+    const h = harness();
+    expect(await h.tools.handle(A, "trust_delegate", { subtreePath: "/steps/[0]" })).toBe(
+      "Delegate rejected: this conversation has no active intent token. Register a plan, wait for its token, then delegate.",
     );
+    await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
+    expect(await h.tools.handle(A, "trust_delegate", { subtreePath: " " })).toBe('Delegate rejected: pass a "subtreePath", such as /steps/[0].');
+    expect(await h.tools.handle(A, "trust_delegate", { subtreePath: "/steps/[0]", validitySeconds: 1.5 })).toBe('Delegate rejected: "validitySeconds" must be a positive whole number.');
+    expect(await h.tools.handle(A, "trust_delegate", { subtreePath: "/steps/[0]", delegateAgentId: 7 })).toBe('Delegate rejected: "delegateApiKeyId" and "delegateAgentId" must be strings.');
+    expect(h.delegates()).toEqual([]);
+
+    h.answer("delegate", () => ({ status: 403, body: { reason: "subtree_not_in_plan", message: "no such subtree" } }));
+    expect(await h.tools.handle(A, "trust_delegate", { subtreePath: "/steps/[9]" })).toBe("Delegation requested.");
+    expect(await h.tools.outcome("trust_delegate", { subtreePath: "/steps/[9]" }, 5_000)).toBe("Delegate failed: subtree_not_in_plan. Continue within the registered plan.");
   });
 
   test("revoke clears the plan at once, revokes the token with cascade, and later ticks never mint it again", async () => {
@@ -214,7 +235,7 @@ describe("subagents", () => {
     expect(await h.tools.handle(CHILD, "trust_revoke", { reason: "x" })).toBe(
       "This is a subagent conversation; its plan belongs to the parent conversation and cannot be revoked here.",
     );
-    expect(await h.tools.handle(CHILD, "trust_delegate", { delegatePublicKey: "k", subtreePath: "/steps/[0]" })).toBe(
+    expect(await h.tools.handle(CHILD, "trust_delegate", { subtreePath: "/steps/[0]" })).toBe(
       "This is a subagent conversation; only the parent conversation can delegate its plan.",
     );
     const root = h.registry.root(conversationKey(CHILD));

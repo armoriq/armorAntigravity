@@ -64,6 +64,8 @@ export function standInKeeper(opts: { gate?: boolean; now?: () => number; planId
     mints: () => sent("mint").map((r) => r.body as { context_id: string; plan: { goal: string; steps: { tool: string }[] } }),
     reanchors: () => sent("reanchor").map((r) => r.body as { planId: string; reason: string }),
     revokes: () => sent("revoke").map((r) => r.body as { planId: string; reason: string; cascade: boolean }),
+    delegates: () => sent("delegate").map((r) => r.body),
+    answer: csrg.answer,
     release: () => release(),
   };
 }
