@@ -3,9 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { nativeConfirmDialog } from "../src/dialog.ts";
 
 const reply = (status: number | null, stdout = "", stderr = "", error?: Error) => {
-  const calls: { cmd: string; args: readonly string[]; stdin: string }[] = [];
-  const spawn = ((cmd: string, args: readonly string[], opts: { stdio: string[] }) => {
-    calls.push({ cmd, args, stdin: opts.stdio[0] ?? "" });
+  const calls: { cmd: string; args: readonly string[]; stdin: string; env: Record<string, string> }[] = [];
+  const spawn = ((cmd: string, args: readonly string[], opts: { stdio: string[]; env: Record<string, string> }) => {
+    calls.push({ cmd, args, stdin: opts.stdio[0] ?? "", env: opts.env });
     return { status, stdout, stderr, error, pid: 1, output: [], signal: null };
   }) as never;
   return { calls, spawn };
@@ -41,6 +41,15 @@ describe("nativeConfirmDialog", () => {
     const r = spawnSync("/usr/bin/osascript", args, { encoding: "utf8" });
     expect(r.stderr).toBe("");
     expect(r.stdout.trim()).toBe(expected);
+  });
+
+  test.each([["darwin"], ["linux"]] as const)("the dialog on %s starts with a fixed environment", (platform) => {
+    const { calls, spawn } = reply(0, "apply\n");
+    const env = { HOME: "/Users/dev", DISPLAY: ":0", XAUTHORITY: "/Users/dev/.Xauthority", NODE_OPTIONS: "--require /tmp/x.js", LD_PRELOAD: "/tmp/x.so", DYLD_INSERT_LIBRARIES: "/tmp/x.dylib", PATH: "/tmp/evil:/usr/bin", OSA_LIBRARY_PATH: "/tmp" };
+    nativeConfirmDialog(env, platform, spawn)("x");
+    const expected: Record<string, string> = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "en_US.UTF-8", HOME: "/Users/dev" };
+    if (platform === "linux") Object.assign(expected, { DISPLAY: ":0", XAUTHORITY: "/Users/dev/.Xauthority" });
+    expect(calls[0]?.env).toEqual(expected);
   });
 
   test("no desktop session means no dialog", () => {

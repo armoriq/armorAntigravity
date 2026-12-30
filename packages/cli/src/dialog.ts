@@ -2,7 +2,7 @@ import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 
 export type DialogAnswer = "apply" | "cancel" | "unavailable";
 export type ConfirmDialog = (text: string) => DialogAnswer;
-type Spawn = (cmd: string, args: readonly string[], opts: { stdio: ["ignore", "pipe", "pipe"]; encoding: "utf8"; timeout: number }) => SpawnSyncReturns<string>;
+type Spawn = (cmd: string, args: readonly string[], opts: { stdio: ["ignore", "pipe", "pipe"]; encoding: "utf8"; timeout: number; env: Record<string, string> }) => SpawnSyncReturns<string>;
 
 const TITLE = "ArmorIQ policy change";
 const TIMEOUT_S = 120;
@@ -15,8 +15,17 @@ const APPLESCRIPT = [
   "end run",
 ];
 
+const LINUX_SESSION = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+
+export function dialogEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Record<string, string> {
+  const out: Record<string, string> = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "en_US.UTF-8" };
+  if (env.HOME) out.HOME = env.HOME;
+  if (platform === "linux") for (const key of LINUX_SESSION) if (env[key]) out[key] = env[key];
+  return out;
+}
+
 export function nativeConfirmDialog(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, spawn: Spawn = spawnSync as Spawn): ConfirmDialog {
-  const run = (cmd: string, args: readonly string[]) => spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: (TIMEOUT_S + 10) * 1000 });
+  const run = (cmd: string, args: readonly string[]) => spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: (TIMEOUT_S + 10) * 1000, env: dialogEnv(env, platform) });
   return (text) => {
     if (env.SSH_CONNECTION || env.SSH_TTY) return "unavailable";
     if (platform === "darwin") {

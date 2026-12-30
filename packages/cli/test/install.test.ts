@@ -240,6 +240,24 @@ describe("/armor workflow", () => {
     expect([refused.exitCode, refused.stdout.toString(), refused.stderr.toString()]).toEqual([2, "", "only armorantigravity policy commands run from here\n"]);
   });
 
+  test("the policy shim and the CLI wrapper refuse confirm before node starts when a preload variable is set", async () => {
+    seed();
+    await install(opts(), deps());
+    const cli = path.join(L().binDir, "armorantigravity");
+    writeFileSync(path.join(L().binDir, "cli.js"), "");
+    const run = (file: string, env: Record<string, string>, ...args: string[]) => Bun.spawnSync([file, ...args], { env: { PATH: "/usr/bin:/bin", ...env } });
+    for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "BUN_OPTIONS", "BUN_INSPECT_CONNECT_TO", ...(process.platform === "darwin" ? [] : ["DYLD_INSERT_LIBRARIES"])]) {
+      for (const file of [L().policyShim, cli]) {
+        const r = run(file, { [name]: "x", NODE: "/nonexistent" }, "policy", "Confirm", "pol_1");
+        expect([r.exitCode, r.stdout.toString()]).toEqual([1, ""]);
+        expect(r.stderr.toString()).toEndWith(`Not applied: ${name} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.\n`);
+      }
+    }
+    writeFileSync(cli, '#!/bin/sh\necho "ran $*"\n', { mode: 0o755 });
+    expect(run(L().policyShim, { NODE_OPTIONS: "x" }, "policy", "list").stdout.toString()).toBe("ran policy list\n");
+    expect(run(L().policyShim, {}, "policy", "confirm").stdout.toString()).toBe("ran policy confirm\n");
+  });
+
   test("uninstall keeps a workflow named armor.md that the user wrote", async () => {
     mkdirSync(path.dirname(L().workflowFile), { recursive: true });
     writeFileSync(L().workflowFile, "my own armor workflow\n");

@@ -63,6 +63,25 @@ describe("parseShell: every segment of a compound command", () => {
     expect(r.ok && r.segments.map((s) => s.argv[0])).toEqual(["rm"]);
   });
 
+  test.each([
+    ["pty wrapper", "script -q /dev/null git push", ["git"]],
+    ["pty wrapper command option", `script -q -c "git push" /dev/null`, [undefined, "git"]],
+    ["split env string", `env -S "git push"`, ["git"]],
+    ["split env string glued", "env -Sgit push", ["git"]],
+    ["tool runner", "xcrun --sdk macosx git push", ["git"]],
+    ["find action", "find . -maxdepth 0 -exec git push ;", ["find", "git"]],
+    ["find actions", "find . -execdir rm {} + -ok git push ;", ["find", "rm", "git"]],
+    ["expect code", `expect -c "spawn git push"`, ["expect", "git"]],
+    ["socket relay", "socat - EXEC:'git push',pty", ["socat", "git"]],
+  ])("commands a wrapper launches: %s", (_label, command, expected) => {
+    expect(programs(command)).toEqual(expected);
+  });
+
+  test("wrapped marks commands run behind a wrapper", () => {
+    const r = parseShell("git status; nohup git push; find . -exec rm {} +", { cwd: null, home });
+    expect(r.ok && r.segments.map((s) => [s.argv[0], s.wrapped])).toEqual([["git", false], ["git", true], ["find", false], ["rm", true]]);
+  });
+
   test("raw keeps wrappers that argv drops", () => {
     const r = parseShell("sudo -u root env A=1 rm x", { cwd: null, home });
     expect(r.ok && r.segments.map((s) => [s.raw, s.argv])).toEqual([[["sudo", "-u", "root", "env", "A=1", "rm", "x"], ["rm", "x"]]]);
