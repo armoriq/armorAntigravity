@@ -26,6 +26,7 @@ import {
   AGENT_ID,
   conversationKey,
   createIntentRuntime,
+  createSessionStores,
   intentRegistration,
   OWN_TOOLS,
   ownToolName,
@@ -43,6 +44,7 @@ import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
 import { loginBinding, type AuthState, type FailClosed } from "./auth.ts";
 import { createHoldResolver, type SignedPlan } from "./hold.ts";
+import { createKeeperRunner } from "./keeper.ts";
 import type { Reachability } from "./reachability.ts";
 import { APP_DATA_DIRS } from "./surface.ts";
 
@@ -164,6 +166,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     log,
   });
   const intent = intentRegistration(runtime);
+  const keeper = createKeeperRunner({ stores: createSessionStores(), edges: ctx.edges, auth, log });
 
   const sessions = (surface: Surface, id: SessionID): SessionPair => {
     const ref = { surface, conversationId: id };
@@ -298,6 +301,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     },
     pumps: [
       ...intent.pumps,
+      { name: "keeper", kick() {}, stop: () => keeper.stop() },
       {
         name: "policy",
         kick() {},

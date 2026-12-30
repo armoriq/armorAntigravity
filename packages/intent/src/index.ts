@@ -2,6 +2,7 @@ export * from "./types.ts";
 export { checkCall, mcpPlanName, planToolName, type PlanCheck } from "./plan.ts";
 export { BUILTIN_ARGS, BUILTIN_SERVER, callScope, parsePlan, toStated, type CallScope, type ParsePlanResult, type StatedResult } from "./stated.ts";
 export { createRegistry, type Conversation, type Registry } from "./registry.ts";
+export { WRITE_TRIES, createSessionStores, writeState, type SessionStores, type SurfaceStore } from "./store.ts";
 export {
   CHILD_SESSION_KEY,
   RECOVER,
