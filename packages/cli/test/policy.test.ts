@@ -259,6 +259,14 @@ describe("staging and confirm", () => {
     expect(shellEffect("ls")).toBe("permit");
   });
 
+  test.each(["Bash", "bash", "SHELL"])("deny %s is a rule on the shell tool, not on a program", (name) => {
+    const staged = run(`add deny ${name}`);
+    expect(staged.output).not.toContain("program");
+    expect(run(`confirm ${proposalId(staged.output)}`).code).toBe(0);
+    expect(shellEffect("ls")).toBe("forbid");
+    expect(enforced("run_command")).toBe("forbid");
+  });
+
   test("hold and allow on a program keep the rest of run_command as it was", () => {
     apply("default deny");
     apply("add allow git");

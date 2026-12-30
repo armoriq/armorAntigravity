@@ -74,7 +74,8 @@ export const POLICY_HELP = `Usage: armorantigravity policy <command>
   list                              show the rules in ~/.armoriq/armorantigravity/policy.json
   view                              print the policy file as JSON
   add allow|deny|hold <name>[, ...] stage new rules on a tool or a program run_command runs, e.g.
-                                    add deny git, hold write_to_file
+                                    add deny git, hold write_to_file (a tool name such as
+                                    Bash, ls or grep names the tool, not the program)
   remove <id>                       stage removing a rule
   reset                             stage the default allow-all policy
   default allow|deny|hold           stage the decision for tools no rule matches
@@ -141,10 +142,11 @@ function parseRules(words: readonly string[]): PolicyCommand {
 
 function ruleFor(effect: Effect, word: string): Rule | null {
   const lower = word.toLowerCase();
-  if (word === "*" || ANTIGRAVITY_TOOLS.native.has(word)) return { effect, tool: word };
-  if (PROGRAMS.has(lower)) return { effect, tool: lower, program: true };
+  const native = [...ANTIGRAVITY_TOOLS.native].find((tool) => tool.toLowerCase() === lower);
+  if (word === "*" || native) return { effect, tool: native ?? word };
   if (lower.startsWith("mcp_") || lower.startsWith("browser_")) return { effect, tool: word };
   if (ANTIGRAVITY_TOOLS.native.has(ANTIGRAVITY_TOOLS.canonical(word))) return { effect, tool: word };
+  if (PROGRAMS.has(lower)) return { effect, tool: lower, program: true };
   return null;
 }
 
