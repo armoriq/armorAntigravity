@@ -1,3 +1,4 @@
+import { editFamily } from "@armorantigravity/adapter";
 import { createHash } from "node:crypto";
 import type { Draft, PlanStep } from "./types.ts";
 
@@ -24,9 +25,6 @@ const PLAN_ALIASES: ReadonlyMap<string, string> = new Map([
   ["task", "invoke_subagent"],
   ["agent", "invoke_subagent"],
 ]);
-
-// Antigravity picks between these per edit count, so a plan naming either covers both.
-const EQUIVALENT: ReadonlyMap<string, string> = new Map([["multi_replace_file_content", "replace_file_content"]]);
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -55,10 +53,8 @@ export function planToolName(raw: string): string {
   const mcp = mcpForm(trimmed);
   if (mcp) return mcp;
   const lower = trimmed.toLowerCase();
-  return PLAN_ALIASES.get(lower) ?? lower;
+  return editFamily(PLAN_ALIASES.get(lower) ?? lower);
 }
-
-const family = (tool: string) => EQUIVALENT.get(tool) ?? tool;
 
 function tryJson(value: unknown): unknown {
   if (typeof value !== "string") return value;
@@ -130,14 +126,14 @@ export type PlanCheck =
 // Tool membership decides; params are advisory. The step chosen is the first match at or after the
 // cursor, preferring one whose declared inputs the call satisfies (ArmorOpenCode core/intent.ts checkCall).
 export function checkCall(steps: readonly PlanStep[], callTool: string, args: unknown, cursor: number): PlanCheck {
-  const tool = family(planToolName(callTool));
+  const tool = planToolName(callTool);
   let firstMatch = -1;
   let firstAhead = -1;
   let firstAheadParams = -1;
   let unconstrained = false;
   let anyParamMatch = false;
   steps.forEach((step, idx) => {
-    if (family(step.tool) !== tool) return;
+    if (editFamily(step.tool) !== tool) return;
     if (firstMatch < 0) firstMatch = idx;
     if (idx >= cursor && firstAhead < 0) firstAhead = idx;
     if (step.params === undefined) {

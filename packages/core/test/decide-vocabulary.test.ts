@@ -81,4 +81,14 @@ describe("decide with a non-OpenCode vocabulary", () => {
     expect(at("/home/dev")).toMatchObject({ kind: "deny", code: "builtin_protected" });
     expect(at("/home/dev/project")).toMatchObject({ kind: "deny", code: "intent_drift" });
   });
+
+  test("a call folded onto a step's tool is denied when the backend denies that tool, whatever the step's action says", () => {
+    const tools = { ...EXAMPLE_HOST, canonical: (name: string) => (name === "multi_patch" ? "patch_file" : EXAMPLE_HOST.canonical(name)) };
+    const folded = parsePlan({ goal: "g", steps: [{ action: "Edit" }] }, 1, "m1", tools);
+    if (!folded.ok) throw new Error(folded.error);
+    const root = session({ plan: { ...folded.plan, id: "plan-1" }, token: { status: "active", jwt: "jwt", expiresAt: NOW + 60_000, planId: "plan-1", deniedTools: new Set(["patch_file"]) } });
+    const call = (tool: string) =>
+      decide({ policy, session: root, root, call: { sessionId: root.id, callId: "c", tool, args: { Targets: ["a.ts"] } }, now: NOW, builtin: { armoriqDir: "/home/dev/.armoriq", ownTools: new Set(), shadowedTools: new Set() }, tools });
+    expect(call("multi_patch")).toEqual({ kind: "deny", code: "backend_denied_tool", reason: "ArmorIQ denied multi_patch for this plan", ruleId: null });
+  });
 });

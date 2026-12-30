@@ -239,6 +239,10 @@ export function canonicalToolName(name: string, options: MapOptions = {}): strin
 
 // Antigravity picks one of these per edit count; a rule or plan step naming either covers both.
 const EDIT_FAMILY = ["replace_file_content", "multi_replace_file_content"];
+
+export function editFamily(tool: string): string {
+  return tool === "multi_replace_file_content" ? "replace_file_content" : tool;
+}
 const SUBAGENT_TOOLS = ["invoke_subagent", "define_subagent", "send_message", "manage_subagents"];
 
 // Every Antigravity tool a policy selector value reaches, the value itself

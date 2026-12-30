@@ -83,7 +83,7 @@ export function decide(input: DecideInput): Decision {
   if (!check.inPlan) return deny("intent_drift", `${call.tool} not in plan. ${RECOVER}`);
 
   const step = check.stepIndex === null ? undefined : plan.steps[check.stepIndex];
-  const named = (set: ReadonlySet<string>) => set.has(call.tool) || (step !== undefined && set.has(step.action));
+  const named = (set: ReadonlySet<string>) => set.has(call.tool) || (step !== undefined && (set.has(step.action) || set.has(step.tool)));
   if (named(token.deniedTools)) {
     return deny("backend_denied_tool", `ArmorIQ denied ${call.tool} for this plan`);
   }

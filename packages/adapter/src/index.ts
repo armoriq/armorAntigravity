@@ -4,6 +4,7 @@ export {
   BUILTIN_MCP_SERVERS,
   DEFAULT_OWN_MCP_SERVER,
   capabilityOf,
+  editFamily,
   isReadOnly,
   mapToolCall,
   mcpPart,
