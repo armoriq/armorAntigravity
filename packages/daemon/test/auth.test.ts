@@ -1,6 +1,7 @@
-import { removeProfile, saveLoginProfile } from "@armoriq/sdk-dev";
+import { activeProfile, removeProfile, saveLoginProfile } from "@armoriq/sdk-dev";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createAuth, loginBinding, readLogin, resolveBackend, type Auth, type AuthState } from "../src/auth.ts";
 import { DEFAULT_CONFIG, type Config } from "../src/config.ts";
@@ -238,3 +239,55 @@ test("posture: relogin_required from any source writes the marker and pauses upl
   a.applyPosture(login, { kind: "ok" }, "probe");
   expect(a.state().kind).toBe("relogin_required");
 });
+
+test("a login the 0.8.24 CLI device flow saved loads through sdk-dev into the same Login, active pointer and device id included", async () => {
+  const sent: { path: string; body: unknown }[] = [];
+  let polls = 0;
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const body: unknown = await request.json();
+      sent.push({ path: url.pathname, body });
+      if (url.pathname === "/auth/device/code") {
+        return Response.json({ device_code: "dc-1", user_code: "ABCD-EFGH", verification_uri_complete: `${url.origin}/auth/device?user_code=ABCD-EFGH`, interval: 0.02, expires_in: 10 });
+      }
+      if (url.pathname === "/auth/device/token") {
+        polls += 1;
+        if (polls === 1) return Response.json({ error: "authorization_pending" });
+        return Response.json({ api_key: "ak_cli_flow", email: "cli@example.com", user_id: "user-cli", org_id: "org-cli" });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  const noBrowser = mkdtempSync(path.join(tmpdir(), "agy-nobrowser-"));
+  try {
+    const backend = server.url.origin;
+    const cli = path.resolve(import.meta.dir, "../../cli/src/main.ts");
+    const proc = Bun.spawn([process.execPath, cli, "login", "--backend", backend], {
+      env: { HOME: sandbox.home, PATH: noBrowser, ARMORIQ_DASHBOARD_URL: backend },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    expect({ code, output: output.includes("Logged in as") }).toEqual({ code: 0, output: true });
+    expect(sent.map((r) => r.path)).toEqual(["/auth/device/code", "/auth/device/token", "/auth/device/token"]);
+
+    const deviceId = readFileSync(path.join(sandbox.home, ".armoriq", "device-id"), "utf8").trim();
+    expect(sent[0]?.body).toEqual({ product: "armorantigravity", deviceId, deviceName: expect.any(String) });
+    expect(readLogin({}, backend)).toEqual({
+      backend,
+      apiKey: "ak_cli_flow",
+      userId: "user-cli",
+      orgId: "org-cli",
+      email: "cli@example.com",
+      deviceId,
+      deviceName: expect.any(String),
+    });
+    expect(activeProfile()).toMatchObject({ backend, product: "armorantigravity", apiKey: "ak_cli_flow" });
+    expect(start({ backendUrl: backend }).state()).toMatchObject({ kind: "active", login: { apiKey: "ak_cli_flow", userId: "user-cli" } });
+  } finally {
+    server.stop(true);
+    rmSync(noBrowser, { recursive: true, force: true });
+  }
+}, 30_000);
