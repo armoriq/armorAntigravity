@@ -33,8 +33,9 @@ const POLICY_VERBS = new Set(["list", "view", "add", "remove", "reset", "default
 const READ_ONLY = new Set(["", "status", "version", "--version", "help", "--help", "-h"]);
 const READ_ONLY_POLICY = new Set(["list", "view", "help"]);
 const COPIERS = new Set(["cp", "ln", "mv", "install", "rsync", "ditto", "dd", "cat", "tee", "scp", "tar", "zip", "cpio", "link"]);
-const DEFINERS = new Set(["alias", "function"]);
-const PLAIN_WORD = /^(\[{1,2}|[A-Za-z0-9_./~-]+)$/;
+const SOURCERS = new Set([".", "source"]);
+const SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+const DYNAMIC = /\$\{[^}]*\}|\$\([^)]*\)|\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])|`[^`]*`/;
 
 const isShimWord = (word: string): boolean => {
   const base = path.basename(word.toLowerCase());
@@ -43,11 +44,13 @@ const isShimWord = (word: string): boolean => {
 
 const unknowable = (word: string): boolean => /[$`*?[]/.test(word) || hasBraceList(word) || word.includes("{}");
 
+const wild = (word: string): boolean => word.replace(new RegExp(DYNAMIC.source, "g"), "").replace(/\{[^}]*\}|\[[^\]]*\]|[*?/]/g, "") === "";
+
 export function wordPattern(word: string): RegExp {
   let out = "";
   for (let i = 0; i < word.length; i++) {
     const c = word[i] ?? "";
-    const sub = /^(\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z0-9_@*#?$!-]|`[^`]*`|\{[^}]*\})/.exec(word.slice(i));
+    const sub = new RegExp(`^(${DYNAMIC.source}|\\{[^}]*\\})`).exec(word.slice(i));
     if (sub) {
       out += ".*";
       i += sub[0].length - 1;
@@ -65,11 +68,17 @@ export function wordPattern(word: string): RegExp {
   return new RegExp(`^${out}$`, "i");
 }
 
+const armoriqDirs = (home: string): string[] => [path.join(home, ".armoriq"), path.join(home, ".gemini", "config", "armoriq")].map((d) => d.toLowerCase());
+
+function shimPaths(home: string): string[] {
+  const bin = path.join(home, ".armoriq", SHIM, "bin");
+  return [path.join(home, ".gemini", "config", "armoriq", SHIM), path.join(bin, SHIM), path.join(bin, "cli.js")].map((p) => p.toLowerCase());
+}
+
 function maybeShim(word: string, home: string): boolean {
   if (!unknowable(word)) return false;
   const expanded = expandHome(word, home).toLowerCase();
-  const dirs = [path.join(home, ".armoriq"), path.join(home, ".gemini", "config", "armoriq")].map((d) => d.toLowerCase());
-  if (dirs.some((d) => expanded.startsWith(`${d}/`))) return true;
+  if (armoriqDirs(home).some((d) => expanded.startsWith(`${d}/`))) return true;
   try {
     const base = wordPattern(expanded.slice(expanded.lastIndexOf("/") + 1));
     return base.test(SHIM) || (base.test("cli.js") && expanded.includes("armor"));
@@ -78,11 +87,44 @@ function maybeShim(word: string, home: string): boolean {
   }
 }
 
-function shimAt(argv: readonly string[], home: string): number {
-  if (isShimWord(argv[0] ?? "") || maybeShim(argv[0] ?? "", home)) return 0;
-  if (!INTERPRETERS.has(path.basename(argv[0] ?? ""))) return -1;
+function namesShim(word: string, cwd: string | null, home: string): boolean {
+  const expanded = expandHome(word, home);
+  if (/[$`]/.test(expanded) || hasBraceList(expanded) || expanded.includes("{}")) return maybeShim(word, home);
+  if (!path.isAbsolute(expanded) && cwd === null) return isShimWord(word);
+  const target = path.resolve(cwd ?? "/", expanded).toLowerCase();
+  const homeDir = `${home.toLowerCase()}/`;
+  const reaches = (p: string) => p === target || (target.startsWith(homeDir) && p.startsWith(`${target}/`));
+  if (!/[*?[]/.test(target)) return shimPaths(home).some(reaches);
+  const re = globRegex(target);
+  return shimPaths(home).some((p) => re.test(p) || ancestors(p).some((a) => a.startsWith(homeDir) && re.test(a)));
+}
+
+function mentionsArmorIq(segments: readonly ShellSegment[], home: string): boolean {
+  const known = [...armoriqDirs(home), ...shimPaths(home)];
+  return segments.some((seg) =>
+    [...seg.raw, ...seg.redirects].some((word) => {
+      const flat = word.replace(/["'\\]/g, "");
+      if (!/antigravity|armoriq/i.test(flat)) return false;
+      const expanded = expandHome(flat, home);
+      if (unknowable(expanded) || !expanded.includes("/") || /\s/.test(expanded)) return true;
+      if (!path.isAbsolute(expanded) && seg.cwd === null) return true;
+      const target = path.resolve(seg.cwd ?? "/", expanded).toLowerCase();
+      return known.some((k) => target === k || target.startsWith(`${k}/`));
+    }),
+  );
+}
+
+function runsShim(word: string, home: string, mention: boolean): boolean {
+  return isShimWord(word) || (maybeShim(word, home) && (mention || !wild(word)));
+}
+
+function shimAt(argv: readonly string[], home: string, mention: boolean): number {
+  const first = argv[0] ?? "";
+  if (runsShim(first, home, mention)) return 0;
+  if (SOURCERS.has(first)) return runsShim(argv[1] ?? "", home, mention) ? 1 : -1;
+  if (!INTERPRETERS.has(path.basename(first)) || isShellWithScript(argv)) return -1;
   const script = argv.findIndex((w, i) => i > 0 && !w.startsWith("-"));
-  return script > 0 && (isShimWord(argv[script] ?? "") || maybeShim(argv[script] ?? "", home)) ? script : -1;
+  return script > 0 && runsShim(argv[script] ?? "", home, mention) ? script : -1;
 }
 
 const readOnly = (sub: string, verb: string): boolean => READ_ONLY.has(sub) || (sub === "policy" && READ_ONLY_POLICY.has(verb));
@@ -102,17 +144,20 @@ function textRunsShim(text: string): boolean {
   return false;
 }
 
-function segmentRunsShim(seg: ShellSegment, home: string, mentioned: boolean): boolean {
+function readsUnknownScript(seg: ShellSegment, mention: boolean): boolean {
+  const words = seg.argv;
+  if (!SHELL_NAMES.has(path.basename(words[0] ?? "")) || isShellWithScript(words) || words.slice(1).some((w) => !w.startsWith("-"))) return false;
+  return seg.heredoc ? mention : seg.input || mention;
+}
+
+function segmentRunsShim(seg: ShellSegment, home: string, mention: boolean): boolean {
   const words = seg.argv;
   if (words.length === 0) return false;
   const program = path.basename(words[0] ?? "");
-  if (mentioned) {
-    if (DEFINERS.has(program)) return true;
-    if (program === "set" && words.slice(1).some((w) => !/^[-+][A-Za-z]+$/.test(w))) return true;
-    if (!PLAIN_WORD.test(words[0] ?? "")) return true;
-  }
-  if (COPIERS.has(program) && words.slice(1).some((w) => isShimWord(w) || maybeShim(w, home))) return true;
-  const at = shimAt(words, home);
+  if (program === "alias") return words.slice(1).some((w) => w.includes("=") && runsPolicyConfirm(w.slice(w.indexOf("=") + 1), home, seg.cwd));
+  if (readsUnknownScript(seg, mention)) return true;
+  if (COPIERS.has(program) && words.slice(1).some((w) => namesShim(w, seg.cwd, home))) return true;
+  const at = shimAt(words, home, mention);
   if (at >= 0) {
     if (seg.stdin) return true;
     const [sub = "", verb = ""] = words.slice(at + 1).map((w) => w.toLowerCase());
@@ -123,17 +168,18 @@ function segmentRunsShim(seg: ShellSegment, home: string, mentioned: boolean): b
   for (let i = 1; i < words.length; i++) {
     if (i === at) continue;
     const w = words[i] ?? "";
-    if ((isShimWord(w) || maybeShim(w, home)) && changesPolicy(words.slice(i + 1), seg.stdin)) return true;
+    const rest = words.slice(i + 1);
+    if (isShimWord(w) && changesPolicy(rest, seg.stdin)) return true;
+    if (maybeShim(w, home) && !wild(w) && rest[0]?.toLowerCase() === "policy" && changesPolicy(rest, false)) return true;
   }
-  return seg.raw.slice(1).some((w) => /[\s,(]/.test(w) && textRunsShim(w));
+  return INTERPRETERS.has(program) && words.slice(1).some((w) => /[\s,(]/.test(w) && textRunsShim(w));
 }
 
-function runsPolicyConfirm(command: string, home: string): boolean {
-  const flat = command.replace(/["'\\]/g, "").toLowerCase();
-  const parsed = parseShell(command, { cwd: null, home });
-  if (!parsed.ok) return flat.includes("armor");
-  const mentioned = flat.includes("armor") || flat.includes("antigravity") || parsed.segments.some((seg) => seg.raw.some((w) => maybeShim(w, home)));
-  return parsed.segments.some((seg) => segmentRunsShim(seg, home, mentioned));
+function runsPolicyConfirm(command: string, home: string, cwd: string | null): boolean {
+  const parsed = parseShell(command, { cwd, home });
+  if (!parsed.ok) return command.replace(/["'\\]/g, "").toLowerCase().includes("armor");
+  const mention = mentionsArmorIq(parsed.segments, home);
+  return parsed.segments.some((seg) => segmentRunsShim(seg, home, mention));
 }
 
 // Operands written or created in place.
@@ -485,9 +531,10 @@ export function checkGuard(call: MappedCall, ctx: GuardContext): GuardViolation 
     case "shell": {
       const command = str(call.args.command);
       if (command === null) return null;
-      const hit = shellWritesGuard(command, str(call.args.workdir) ?? ctx.workspace, ctx);
+      const cwd = str(call.args.workdir) ?? ctx.workspace;
+      const hit = shellWritesGuard(command, cwd, ctx);
       if (hit) return deny(hit);
-      if (runsPolicyConfirm(command, ctx.home)) {
+      if (runsPolicyConfirm(command, ctx.home, cwd)) {
         return { path: "armorantigravity policy confirm", reason: `${call.name} may not apply an ArmorIQ policy change; only the user can, by running armorantigravity policy confirm in their own terminal and approving the dialog it opens` };
       }
       return null;

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { isEmptyObjectAt, removeMember, setMember, type Json, type JsonObject } from "./jsonc.ts";
 import { renderUnit, serviceFor, startService, stopService, type Run, type Service } from "./service.ts";
-import { wrapperText } from "./wrapper.ts";
+import { PRELOAD_CHECK, wrapperText } from "./wrapper.ts";
 
 export const PRODUCT = "armorantigravity";
 export type Channel = "stable" | "dev";
@@ -314,7 +314,7 @@ export async function uninstall(opts: UninstallOptions, deps: Deps): Promise<str
 }
 
 function ownedFiles(l: Layout): { file: string; text: string; marker: string }[] {
-  const shim = ["#!/bin/sh", `[ "$1" = policy ] || { echo "only armorantigravity policy commands run from here" >&2; exit 2; }`, `exec ${shellQuote(path.join(l.binDir, PRODUCT))} "$@"`, ""].join("\n");
+  const shim = ["#!/bin/sh", `[ "$1" = policy ] || { echo "only armorantigravity policy commands run from here" >&2; exit 2; }`, PRELOAD_CHECK, `exec ${shellQuote(path.join(l.binDir, PRODUCT))} "$@"`, ""].join("\n");
   return [
     { file: l.rulesFile, text: rules, marker: RULE_MARKER },
     { file: l.workflowFile, text: workflow, marker: WORKFLOW_MARKER },
