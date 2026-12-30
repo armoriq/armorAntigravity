@@ -1,8 +1,11 @@
+import type { IntentToken } from "@armoriq/sdk-dev";
+import { messageTrigger, planHashOf, toPendingReanchor, type SessionRecord } from "@armoriq/sdk-dev/plugin";
 import { createHash } from "node:crypto";
 import { isPlainObject, mcpPart } from "./plan.ts";
 import type { Conversation, Registry } from "./registry.ts";
 import { parsePlan } from "./stated.ts";
-import { AGENT_ID, CLIENT_ID, conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type DelegateRequest, type Draft, type IntentBackend, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
+import { tokenOf, writeState, type SurfaceStore } from "./store.ts";
+import { AGENT_ID, CLIENT_ID, conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type Draft, type IntentKeeper, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
 
 export const OWN_TOOLS = ["register_intent_plan", "trust_reanchor", "trust_revoke", "trust_delegate", "policy_read"] as const;
 export type OwnTool = (typeof OWN_TOOLS)[number];
@@ -19,6 +22,7 @@ export const OWN_TOOL_ARGS: Readonly<Record<OwnTool, readonly string[]>> = {
 
 export const MCP_SERVER_NAME = "armoriq";
 export const MAX_REVISIONS_PER_TURN = 2;
+export const REGISTER_WAIT_MS = 6_000;
 
 // The MCP call follows its PreToolUse within moments; a short TTL limits how long an unclaimed outcome waits.
 const OUTCOME_TTL_MS = 15_000;
@@ -83,15 +87,13 @@ export function callDigest(tool: OwnTool, args: unknown): string {
 
 export interface OwnToolDeps {
   readonly registry: Registry;
-  readonly backend: IntentBackend;
   login(): Login | null;
+  keeper(): IntentKeeper | null;
+  revoke(key: ConversationKey, reason: string): void;
   mode(): "enforce" | "monitor";
   policy(): PolicyView;
   knownMcpServers?(): Iterable<string>;
   audit(row: AuditRow): void;
-  onRelogin?(reason: string): void;
-  // A 401 on mint: the key is not accepted, which spec 0002 treats as signed out, not as a revoked account.
-  onUnauthorized?(): void;
   readonly log: Log;
   readonly now?: () => number;
 }
@@ -102,24 +104,18 @@ export interface OwnTools {
   handle(ref: ConversationRef, tool: OwnTool, args: unknown, stepIdx?: number): Promise<string>;
   // The MCP server's view: the outcome text for a call the hook already handled, or null after waitMs.
   outcome(tool: OwnTool, args: unknown, waitMs: number): Promise<string | null>;
-  settled(): Promise<void>;
+  token(conv: Conversation | null): Token | null;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export function createOwnTools(deps: OwnToolDeps): OwnTools {
-  const { registry, backend, log } = deps;
+  const { registry, log } = deps;
   const now = deps.now ?? Date.now;
   const registering = new Set<ConversationKey>();
-  const background = new Set<Promise<void>>();
   const outcomes = new Map<string, { text: string; conversation: ConversationKey; at: number }[]>();
   const waiters = new Map<string, ((text: string | null) => void)[]>();
   const handled = new Map<string, { result: Promise<string>; at: number }>();
-
-  const track = (p: Promise<void>) => {
-    background.add(p);
-    void p.finally(() => background.delete(p));
-  };
 
   function publish(digest: string, conversation: ConversationKey, text: string): void {
     const cutoff = now() - OUTCOME_TTL_MS;
@@ -144,14 +140,27 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     return new Set([next.conversation, ...queue.map((o) => o.conversation)]).size > 1 ? AMBIGUOUS_OUTCOME : next.text;
   }
 
+  const storeOf = (conv: Conversation) => deps.keeper()?.store(conv.ref.surface) ?? null;
+  function tokenFor(conv: Conversation | null): Token | null {
+    const keeper = deps.keeper();
+    const record = conv && keeper ? keeper.store(conv.ref.surface).peek(conv.ref.conversationId) : null;
+    const plan = conv?.plan;
+    if (!conv || !plan || !keeper || !record || !mintedForOther(record, plan)) return tokenOf(record, now());
+    const repend = (r: SessionRecord) => (!registering.has(conv.key) && registry.get(conv.key)?.plan === plan && mintedForOther(r, plan) ? { ...r, state: pendingState(plan, conv.turn) } : r);
+    void writeState(keeper.store(conv.ref.surface), conv.ref.conversationId, repend).then(() => keeper.kick()).catch((error) => log.warn("re-pending a replaced plan failed", { error: String(error) }));
+    return tokenOf({ ...record, state: pendingState(plan, conv.turn) }, now());
+  }
+
   async function register(conv: Conversation, raw: unknown, reason: string): Promise<string> {
     if (conv.parent !== null) {
       return "This is a subagent conversation. It inherits the plan registered by its parent and cannot register its own. Continue within the parent plan.";
     }
     if (registering.has(conv.key)) return "A plan registration is already in progress for this conversation. Wait for it to finish.";
+    const keeper = deps.keeper();
+    const store = keeper?.store(conv.ref.surface) ?? null;
+    const held = store?.peek(conv.ref.conversationId)?.state;
     const previous = conv.plan;
-    // A plan recorded while logged out was never minted, so replacing it is a first registration.
-    const revising = previous !== null && previous.id !== "" ? previous : null;
+    const revising = previous !== null && (held?.kind === "active" || held?.kind === "pending_reanchor") ? { plan: previous, token: held.token } : null;
     if (revising && !reason.trim()) return 'Plan revision rejected: a plan is already registered. Pass a "reason" explaining why the plan changed.';
     if (revising && conv.revisionsThisTurn >= MAX_REVISIONS_PER_TURN) {
       return `Plan revision rejected: at most ${MAX_REVISIONS_PER_TURN} revisions are allowed per user message. Continue with the current plan or ask the user how to proceed.`;
@@ -162,14 +171,13 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     const forbidden = forbiddenStep(parsed.plan);
     if (forbidden) return forbidden;
 
-    const login = deps.login();
-    if (!login) {
-      registry.setPlan(conv.key, { ...parsed.plan, id: "" }, null);
+    if (!keeper || !store) {
+      registry.setPlan(conv.key, parsed.plan);
       return `Intent recorded locally: ${parsed.plan.steps.length} steps. ArmorIQ is not logged in, so calls are monitored, not enforced.`;
     }
     registering.add(conv.key);
     try {
-      return await mint(login, conv, parsed.plan, previous, revising, reason);
+      return await issue(keeper, store, conv, parsed.plan, revising, reason);
     } finally {
       registering.delete(conv.key);
     }
@@ -186,57 +194,44 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     return null;
   }
 
-  async function mint(login: Login, conv: Conversation, draft: Draft, previous: Plan | null, revising: Plan | null, reason: string): Promise<string> {
-    const minted = await backend.mint(login, draft, conv.ref.conversationId);
-    if (!minted.ok) {
-      if (minted.relogin) deps.onRelogin?.(minted.reason);
-      const kept = previous ? " The previous plan is still in effect." : " No plan is active, so side-effecting calls stay blocked.";
-      return `Plan not registered: ArmorIQ could not issue an intent token (${minted.reason}).${kept} Try again shortly.`;
-    }
-    const { token, planId } = minted.value;
-    if (token.status === "refused" && token.code === "account_revoked" && deps.onUnauthorized) {
-      deps.onUnauthorized();
+  async function issue(keeper: IntentKeeper, store: SurfaceStore, conv: Conversation, plan: Plan, revising: { plan: Plan; token: IntentToken } | null, reason: string): Promise<string> {
+    const id = conv.ref.conversationId;
+    const pending = pendingState(plan, conv.turn);
+    const written = await writeState(store, id, (r) => ({
+      ...r,
+      state: revising && (r.state.kind === "active" || r.state.kind === "pending_reanchor") ? { ...toPendingReanchor(r.state, plan.stated), mint: pending.mint } : pending,
+    }));
+    if (!written) return "Plan not registered: ArmorIQ was updating this conversation's token at the same moment. Try again.";
+    registry.setPlan(conv.key, plan);
+    if (revising) registry.noteRevision(conv.key);
+    await withinMs(keeper.kick(), REGISTER_WAIT_MS);
+    if (!deps.login()) {
       return "Plan not registered: ArmorIQ did not accept the API key, so this session runs in local-only mode on local rules. Run `armorantigravity status` to check the login.";
     }
-    if (token.status === "refused") {
-      registry.setToken(conv.key, token);
-      return token.code === "account_revoked"
-        ? "Plan not registered: the ArmorIQ API key was revoked (account_revoked). Tool calls are blocked until the user logs in again."
-        : "Plan not registered: the ArmorIQ organization has no active subscription or is over quota (billing_blocked). Tool calls are blocked.";
-    }
-    const plan: Plan = { ...draft, id: planId };
-    registry.setPlan(conv.key, plan, token);
-    if (revising) {
-      registry.noteRevision(conv.key);
-      track(recordRevision(login, conv, revising, plan, reason));
-    }
+    const token = tokenFor(conv);
+    if (revising) recordRevision(conv, revising, plan, token, reason);
     return describeRegistered(plan, token, revising !== null);
   }
 
-  async function recordRevision(login: Login, conv: Conversation, previous: Plan, plan: Plan, reason: string): Promise<void> {
-    let trustId: string | null = null;
-    const { id: _id, ...unminted } = plan;
-    const r = await backend.reanchor(login, previous.id, unminted, reason);
-    if (r.ok) trustId = r.value.trustId;
-    else log.warn("reanchor failed", { conversationId: conv.ref.conversationId, reason: r.reason });
+  function recordRevision(conv: Conversation, previous: { plan: Plan; token: IntentToken }, plan: Plan, token: Token | null, reason: string): void {
+    const userId = deps.login()?.userId;
     try {
       deps.audit({
-        ...(plan.id ? { plan_id: plan.id } : {}),
+        ...(token?.status === "active" ? { plan_id: token.planId } : {}),
         session_id: conv.ref.conversationId,
         // ArmorOpenCode omits these, so its revisions show as unknown-agent and unknown-client in the console.
         agent_id: AGENT_ID,
         client_id: CLIENT_ID,
-        user_id: login.userId,
+        ...(userId ? { user_id: userId } : {}),
         step_index: -1,
         action: "plan_revision",
         tool: "register_intent_plan",
         input: {
           reason: reason.slice(0, 2000),
-          old_plan_id: previous.id,
-          old_plan_hash: previous.hash,
+          old_plan_id: previous.token.planId,
+          old_plan_hash: previous.plan.hash,
           new_plan_hash: plan.hash,
           revision: plan.revision,
-          ...(trustId ? { trust_id: trustId } : {}),
         },
         status: "held",
         error_message: `plan_revision: ${reason.slice(0, 500)}`,
@@ -247,41 +242,13 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     }
   }
 
-  async function revoke(conv: Conversation, reason: string): Promise<string> {
+  function revoke(conv: Conversation, reason: string): string {
     if (conv.parent !== null) return "This is a subagent conversation; its plan belongs to the parent conversation and cannot be revoked here.";
     if (registering.has(conv.key)) return "A plan registration is in progress for this conversation. Revoke after it finishes.";
     if (!conv.plan) return "No registered plan to revoke.";
     if (!reason.trim()) return 'Revoke rejected: pass a "reason".';
-    const login = deps.login();
-    if (login && conv.plan.id) {
-      const r = await backend.revoke(login, conv.plan.id, reason);
-      if (!r.ok) return `Revoke failed: ${r.reason}. The plan is still registered.`;
-    }
-    registry.clearPlan(conv.key);
+    deps.revoke(conv.key, reason);
     return "Intent token revoked. Side-effecting calls are blocked until a new plan is registered.";
-  }
-
-  async function delegate(conv: Conversation, args: Record<string, unknown>): Promise<string> {
-    if (conv.parent !== null) return "This is a subagent conversation; only the parent conversation can delegate its plan.";
-    const delegatePublicKey = str(args.delegatePublicKey);
-    const subtreePath = str(args.subtreePath);
-    if (!delegatePublicKey || !subtreePath) return "Delegate rejected: delegatePublicKey and subtreePath are required.";
-    const validity = args.validitySeconds;
-    // The MCP schema rejects these too, so a call it would refuse must not change state here first.
-    if (validity !== undefined && !(typeof validity === "number" && Number.isInteger(validity) && validity > 0)) {
-      return "Delegate rejected: validitySeconds must be a positive integer.";
-    }
-    const login = deps.login();
-    if (!login || !conv.plan?.id || conv.token?.status !== "active") return "No intent token for this conversation. Register a plan first.";
-    const request: DelegateRequest = {
-      delegatePublicKey,
-      subtreePath,
-      ...(typeof validity === "number" ? { validitySeconds: validity } : {}),
-      ...(str(args.targetAgent) ? { targetAgent: str(args.targetAgent) } : {}),
-    };
-    const r = await backend.delegate(login, conv.plan.id, request);
-    if (!r.ok) return `Delegate failed: ${r.reason}`;
-    return `Delegation issued. trustId=${r.value.trustId ?? "n/a"} subtreePath=${subtreePath} subtreeRoot=${r.value.subtreeRoot || "n/a"} inclusionProofLength=${r.value.inclusionProofLength}`;
   }
 
   function policyRead(conv: Conversation, tool: string): string {
@@ -291,7 +258,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       const v = policy.evaluate(tool, {});
       lines.push(`${tool}: ${v.effect}${v.ruleId ? ` (rule ${v.ruleId})` : ""}${v.reason ? `: ${v.reason}` : ""}`);
     }
-    const t = registry.root(conv.key)?.token;
+    const t = tokenFor(registry.root(conv.key));
     if (t?.status === "active" && t.deniedTools.size) lines.push(`Denied by backend: ${[...t.deniedTools].join(", ")}`);
     return lines.join("\n");
   }
@@ -308,7 +275,8 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       case "trust_revoke":
         return revoke(conv, str(args.reason));
       case "trust_delegate":
-        return delegate(conv, args);
+        if (conv.parent !== null) return "This is a subagent conversation; only the parent conversation can delegate its plan.";
+        return "Delegate rejected: trust_delegate is not available in this version of ArmorIQ for Antigravity. Continue within the registered plan.";
       case "policy_read":
         return policyRead(conv, str(args.tool));
       default: {
@@ -364,15 +332,31 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       });
     },
 
-    async settled() {
-      await Promise.allSettled([...background]);
-    },
+    token: tokenFor,
   };
 }
 
-function describeRegistered(plan: Plan, token: Token, isRevision: boolean): string {
-  const active = token.status === "active" ? token : null;
-  const expiry = active ? ` Token valid until ${new Date(active.expiresAt).toISOString()}.` : "";
-  const denied = active?.deniedTools.size ? ` Denied by policy: ${[...active.deniedTools].join(", ")}.` : "";
-  return `Intent ${isRevision ? `revised (revision ${plan.revision})` : "registered"}: ${plan.steps.length} steps.${expiry}${denied}`;
+const mintedForOther = (r: SessionRecord, plan: Plan) => ![null, plan.hash].includes("planHash" in r.state ? r.state.planHash : "plan" in r.state ? planHashOf(r.state.plan) : null);
+
+function pendingState(plan: Plan, turn: number) {
+  const trigger = messageTrigger({ userMessage: plan.goal, turn });
+  return { kind: "pending" as const, plan: plan.stated, planHash: plan.hash, mint: trigger ? { trigger } : {}, attempts: 0, nextAttemptAt: 0 };
+}
+
+function describeRegistered(plan: Plan, token: Token | null, isRevision: boolean): string {
+  const intent = `Intent ${isRevision ? `revised (revision ${plan.revision})` : "registered"}: ${plan.steps.length} steps.`;
+  if (token?.status === "refused") {
+    if (token.code === "plan_refused") return `Plan not registered: ArmorIQ refused the plan (${token.detail ?? "plan refused"}). Fix that step and call register_intent_plan again.`;
+    if (token.code === "plan_too_large") return "Plan not registered: ArmorIQ refused the plan as too large. Register a shorter plan.";
+    return "Plan not registered: the ArmorIQ organization has no active subscription or is over quota (billing_blocked). Tool calls are blocked.";
+  }
+  if (token?.status !== "active") return `${intent} ArmorIQ is still issuing the intent token; side-effecting calls are denied until it arrives, so retry them in a few seconds.`;
+  const denied = token.deniedTools.size ? ` Denied by policy: ${[...token.deniedTools].join(", ")}.` : "";
+  return `${intent} Token valid until ${new Date(token.expiresAt).toISOString()}.${denied}`;
+}
+
+async function withinMs(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([work.catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
 }

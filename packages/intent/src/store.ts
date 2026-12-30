@@ -1,5 +1,7 @@
+import { deniedToolsOf } from "@armorantigravity/adapter";
 import type { Surface } from "@armorantigravity/protocol";
-import type { SessionRecord, SessionStore } from "@armoriq/sdk-dev/plugin";
+import { revoke, type PluginEdge, type SessionRecord, type SessionStore } from "@armoriq/sdk-dev/plugin";
+import type { IntentKeeper, Token } from "./types.ts";
 
 export const WRITE_TRIES = 3;
 
@@ -60,4 +62,33 @@ export async function writeState(store: SurfaceStore, sessionId: string, next: (
     if (await store.update(sessionId, current?.generation ?? 0, (r) => ({ ...next(r), lastActivityAt: store.clock() }))) return true;
   }
   return false;
+}
+
+export function tokenOf(record: SessionRecord | null, now: number): Token | null {
+  const state = record?.state;
+  switch (state?.kind) {
+    case "active":
+    case "pending_reanchor":
+      if (state.token.expiresAt * 1000 > now) {
+        return { status: "active", jwt: state.token.jwtToken, expiresAt: state.token.expiresAt * 1000, planId: state.token.planId, deniedTools: deniedToolsOf(state.token.planCheck) };
+      }
+      break;
+    case "pending":
+      break;
+    case "plan_refused":
+      return { status: "refused", code: "plan_refused", detail: `${state.path}: ${state.message}` };
+    case "too_large":
+      return { status: "refused", code: "plan_too_large" };
+    default:
+      return null;
+  }
+  return record?.billing === "degraded" ? { status: "refused", code: "billing_blocked" } : { status: "pending" };
+}
+
+export function intentKeeper(stores: SessionStores, edge: Extract<PluginEdge, { kind: "ready" }>, kick: () => Promise<void>): IntentKeeper {
+  return {
+    store: (surface) => stores.for(edge.loginTag, surface),
+    kick,
+    revoke: async (token, reason) => void (await revoke({ transport: edge.backgroundTransport() }, token, reason, { cascade: true })),
+  };
 }

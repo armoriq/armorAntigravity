@@ -1,6 +1,6 @@
 import { checkCall, planToolName } from "./plan.ts";
 import type { Conversation } from "./registry.ts";
-import { AGENT_ID, CLIENT_ID, type AuditRow, type Plan } from "./types.ts";
+import { AGENT_ID, CLIENT_ID, type AuditRow, type Plan, type Token } from "./types.ts";
 
 export type IntentDenyCode =
   | "intent_plan_missing"
@@ -23,6 +23,7 @@ const allowUnplanned: IntentVerdict = { kind: "allow", stepIndex: null, paramMis
 
 export interface IntentCheckInput {
   readonly root: Conversation | null;
+  readonly token: Token | null;
   readonly tool: string;
   readonly args: Readonly<Record<string, unknown>>;
   readonly readOnly: boolean;
@@ -32,8 +33,7 @@ export interface IntentCheckInput {
 // Steps 5 to 10 of the PRD check order. The caller (packages/core decide) has already run builtin rules,
 // own-tool allow, policy forbid/hold and the monitor-mode short circuit, and merges its policy hold into
 // an allow returned here.
-export function checkIntent({ root, tool, args, readOnly, now }: IntentCheckInput): IntentVerdict {
-  const token = root?.token ?? null;
+export function checkIntent({ root, token, tool, args, readOnly, now }: IntentCheckInput): IntentVerdict {
   const live = token?.status === "active" && now < token.expiresAt ? token : null;
 
   if (readOnly) {
@@ -123,6 +123,7 @@ export function intentAuditRow(args: {
   verdict: Exclude<IntentVerdict, { kind: "allow" }>;
   conversation: Conversation;
   root: Conversation;
+  planId?: string;
   tool: string;
   input: Readonly<Record<string, unknown>>;
   userId: string | null;
@@ -133,7 +134,7 @@ export function intentAuditRow(args: {
   const error = verdict.kind === "deny" ? `${verdict.code}: ${verdict.reason}` : `approval_required: ${verdict.reason}`;
   const omitPlan = verdict.kind === "deny" && PLANLESS.has(verdict.code);
   return {
-    ...(root.plan && root.plan.id && !omitPlan ? { plan_id: root.plan.id } : {}),
+    ...(args.planId && !omitPlan ? { plan_id: args.planId } : {}),
     session_id: root.ref.conversationId,
     agent_id: AGENT_ID,
     client_id: CLIENT_ID,
