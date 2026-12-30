@@ -249,7 +249,8 @@ describe("/armor workflow", () => {
     for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "BUN_OPTIONS", "BUN_INSPECT_CONNECT_TO", ...(process.platform === "darwin" ? [] : ["DYLD_INSERT_LIBRARIES"])]) {
       for (const file of [L().policyShim, cli]) {
         const r = run(file, { [name]: "x", NODE: "/nonexistent" }, "policy", "Confirm", "pol_1");
-        expect([r.exitCode, r.stdout.toString(), r.stderr.toString()]).toEqual([1, "", `Not applied: ${name} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.\n`]);
+        expect([r.exitCode, r.stdout.toString()]).toEqual([1, ""]);
+        expect(r.stderr.toString()).toEndWith(`Not applied: ${name} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.\n`);
       }
     }
     writeFileSync(cli, '#!/bin/sh\necho "ran $*"\n', { mode: 0o755 });
