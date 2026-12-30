@@ -1,10 +1,10 @@
 import type { IntentToken } from "@armoriq/sdk-dev";
-import { messageTrigger, planHashOf, toPendingReanchor, type DelegateOptions, type SessionRecord } from "@armoriq/sdk-dev/plugin";
+import { planHashOf, toPendingReanchor, type DelegateOptions, type SessionRecord } from "@armoriq/sdk-dev/plugin";
 import { createHash } from "node:crypto";
 import { isPlainObject, mcpPart } from "./plan.ts";
 import type { Conversation, Registry } from "./registry.ts";
 import { parsePlan } from "./stated.ts";
-import { tokenOf, writeState, type SurfaceStore } from "./store.ts";
+import { pendingFor, tokenOf, writeState, type SurfaceStore } from "./store.ts";
 import { AGENT_ID, CLIENT_ID, conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type Draft, type IntentKeeper, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
 
 export const OWN_TOOLS = ["register_intent_plan", "trust_reanchor", "trust_revoke", "trust_delegate", "policy_read"] as const;
@@ -148,9 +148,9 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     const record = conv && keeper ? keeper.store(conv.ref.surface).peek(conv.ref.conversationId) : null;
     const plan = conv?.plan;
     if (!conv || !plan || !keeper || !record || !mintedForOther(record, plan)) return tokenOf(record, now());
-    const repend = (r: SessionRecord) => (!registering.has(conv.key) && registry.get(conv.key)?.plan === plan && mintedForOther(r, plan) ? { ...r, state: pendingState(plan, conv.turn) } : r);
+    const repend = (r: SessionRecord) => (!registering.has(conv.key) && registry.get(conv.key)?.plan === plan && mintedForOther(r, plan) ? { ...r, state: pendingFor(plan, conv.turn) } : r);
     void writeState(keeper.store(conv.ref.surface), conv.ref.conversationId, repend).then(() => keeper.kick()).catch((error) => log.warn("re-pending a replaced plan failed", { error: String(error) }));
-    return tokenOf({ ...record, state: pendingState(plan, conv.turn) }, now());
+    return tokenOf({ ...record, state: pendingFor(plan, conv.turn) }, now());
   }
 
   async function register(conv: Conversation, raw: unknown, reason: string): Promise<string> {
@@ -198,7 +198,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
 
   async function issue(keeper: IntentKeeper, store: SurfaceStore, conv: Conversation, plan: Plan, revising: { plan: Plan; token: IntentToken } | null, reason: string): Promise<string> {
     const id = conv.ref.conversationId;
-    const pending = pendingState(plan, conv.turn);
+    const pending = pendingFor(plan, conv.turn);
     const written = await writeState(store, id, (r) => ({
       ...r,
       state: revising && (r.state.kind === "active" || r.state.kind === "pending_reanchor") ? { ...toPendingReanchor(r.state, plan.stated), mint: pending.mint } : pending,
@@ -375,11 +375,6 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
 }
 
 const mintedForOther = (r: SessionRecord, plan: Plan) => ![null, plan.hash].includes("planHash" in r.state ? r.state.planHash : "plan" in r.state ? planHashOf(r.state.plan) : null);
-
-function pendingState(plan: Plan, turn: number) {
-  const trigger = messageTrigger({ userMessage: plan.goal, turn });
-  return { kind: "pending" as const, plan: plan.stated, planHash: plan.hash, mint: trigger ? { trigger } : {}, attempts: 0, nextAttemptAt: 0 };
-}
 
 function describeRegistered(plan: Plan, token: Token | null, isRevision: boolean): string {
   const intent = `Intent ${isRevision ? `revised (revision ${plan.revision})` : "registered"}: ${plan.steps.length} steps.`;

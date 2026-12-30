@@ -20,6 +20,7 @@ export interface KeeperRunnerOptions {
 
 export interface KeeperRunner {
   kick(login: Login): Promise<void>;
+  idle(loginTag: string): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -96,6 +97,7 @@ export function createKeeperRunner(opts: KeeperRunnerOptions): KeeperRunner {
 
   return {
     kick,
+    idle: async (loginTag) => void (await runners.get(loginTag)?.running),
     async stop() {
       stopped = true;
       clearInterval(timer);

@@ -1,7 +1,7 @@
 import { deniedToolsOf } from "@armorantigravity/adapter";
 import type { Surface } from "@armorantigravity/protocol";
-import { delegate, revoke, type PluginEdge, type SessionRecord, type SessionStore } from "@armoriq/sdk-dev/plugin";
-import type { IntentKeeper, Token } from "./types.ts";
+import { delegate, messageTrigger, revoke, type PluginEdge, type SessionRecord, type SessionStore, type SessionTokenState } from "@armoriq/sdk-dev/plugin";
+import type { IntentKeeper, Plan, Token } from "./types.ts";
 
 export const WRITE_TRIES = 3;
 
@@ -62,6 +62,13 @@ export async function writeState(store: SurfaceStore, sessionId: string, next: (
     if (await store.update(sessionId, current?.generation ?? 0, (r) => ({ ...next(r), lastActivityAt: store.clock() }))) return true;
   }
   return false;
+}
+
+type Pending = Extract<SessionTokenState, { kind: "pending" }>;
+
+export function pendingFor(plan: Plan, turn: number): Pending & Required<Pick<Pending, "mint">> {
+  const trigger = messageTrigger({ userMessage: plan.goal, turn });
+  return { kind: "pending", plan: plan.stated, planHash: plan.hash, mint: trigger ? { trigger } : {}, attempts: 0, nextAttemptAt: 0 };
 }
 
 export function tokenOf(record: SessionRecord | null, now: number): Token | null {

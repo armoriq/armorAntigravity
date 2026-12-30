@@ -31,8 +31,11 @@ import {
   intentRegistration,
   OWN_TOOLS,
   ownToolName,
+  pendingFor,
   withIntent,
+  writeState,
   type Conversation,
+  type ConversationRef,
   type IntentKeeper,
   type IntentRuntime,
   type PolicyView,
@@ -40,6 +43,7 @@ import {
 } from "@armorantigravity/intent";
 import type { HookPayload, HookResponse, Surface } from "@armorantigravity/protocol";
 import { parseJsonc } from "@armorantigravity/protocol/jsonc";
+import type { IntentToken } from "@armoriq/sdk-dev";
 import { ROUTES } from "@armoriq/sdk-dev/plugin";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -47,6 +51,7 @@ import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
 import { loginBinding, type AuthState, type FailClosed } from "./auth.ts";
 import { createHoldResolver, type SignedPlan } from "./hold.ts";
+import type { ReadyEdge } from "./edge.ts";
 import { createKeeperRunner } from "./keeper.ts";
 import type { Reachability } from "./reachability.ts";
 import { APP_DATA_DIRS } from "./surface.ts";
@@ -173,6 +178,69 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
   });
   const intent = intentRegistration(runtime);
 
+  let followed: ReadyEdge | null = null;
+  let carried: ConversationRef[] = [];
+  let following: Promise<void> = Promise.resolve();
+  const retire = async (previous: ReadyEdge, skipClaimed: boolean) => {
+    const oldKeeper = intentKeeper(stores, previous, () => Promise.resolve());
+    const revokes: Promise<void>[] = [];
+    for (const store of stores.of(previous.loginTag)) {
+      for (const id of await store.activeSessions(Number.NEGATIVE_INFINITY)) {
+        const live: { token?: IntentToken } = {};
+        await writeState(store, id, (r) => {
+          const state = r.state;
+          delete live.token;
+          if (state.kind !== "active" && state.kind !== "pending_reanchor" && state.kind !== "pending") return r;
+          if (skipClaimed && (state.claim?.until ?? 0) > store.clock()) return r;
+          if (state.kind !== "pending") live.token = state.token;
+          return { ...r, state: { kind: "revoked", at: store.clock() } };
+        });
+        const token = live.token;
+        if (token) revokes.push(oldKeeper.revoke(token, "armorantigravity login changed").catch((error) => log.warn("intent token revoke failed", { planId: token.planId, error: String(error) })));
+      }
+    }
+    return { revoked: Promise.allSettled(revokes) };
+  };
+  const switchLogin = async () => {
+    const login = auth.signedInLogin();
+    const edge = login ? ctx.edges.for(login) : null;
+    const previous = followed;
+    if (edge?.loginTag === previous?.loginTag) return;
+    followed = edge;
+    if (previous) {
+      log.info("login changed; revoking the previous login's intent tokens", { previous: previous.loginTag, next: edge?.loginTag ?? null });
+      carried = [...runtime.registry.all()]
+        .filter((c) => {
+          const kind = c.parent === null && c.plan ? stores.for(previous.loginTag, c.ref.surface).peek(c.ref.conversationId)?.state.kind : undefined;
+          return kind === "active" || kind === "pending" || kind === "pending_reanchor";
+        })
+        .map((c) => c.ref);
+      const retired = retire(previous, true);
+      const away = () => followed?.loginTag !== previous.loginTag;
+      void retired
+        .then(({ revoked }) => revoked)
+        .then(() => keeper.idle(previous.loginTag))
+        .then(() => (away() ? retire(previous, false).then(({ revoked }) => revoked) : null))
+        .then(() => {
+          if (away()) stores.drop(previous.loginTag);
+        })
+        .catch((error) => log.error("retiring the previous login failed", { error: String(error) }));
+      await retired;
+    }
+    if (!edge) return;
+    const roots = carried;
+    carried = [];
+    for (const ref of roots) {
+      const c = runtime.registry.get(conversationKey(ref));
+      const plan = c?.parent === null ? c.plan : null;
+      if (c && plan) await writeState(stores.for(edge.loginTag, ref.surface), ref.conversationId, (r) => ({ ...r, state: pendingFor(plan, c.turn) }));
+    }
+    const active = auth.uploadLogin();
+    if (roots.length && active && ctx.edges.for(active)?.loginTag === edge.loginTag) void keeper.kick(active);
+  };
+  const followLogin = () => (following = following.then(switchLogin).catch((error) => log.error("login change handling failed", { error: String(error) })));
+  void followLogin();
+
   const sessions = (surface: Surface, id: SessionID): SessionPair => {
     const ref = { surface, conversationId: id };
     const own = runtime.registry.get(conversationKey(ref)) ?? runtime.registry.open(ref);
@@ -288,17 +356,23 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
   };
 
   const unsubscribe = auth.onChange(syncOrg);
+  const unfollow = auth.onChange(() => void followLogin());
   syncOrg();
 
+  // The plugin's own intent tools are decided before this runs; they need the backend anyway and fail on their own.
+  const intentDecide = withIntent(runtime, async (hook: HookContext) => {
+    const surface = hook.session.surface;
+    if (hook.payload.event !== "PreToolUse") return handlerFor(surface)(hook);
+    const blocked = await posture(surface, hook.payload, hook.receivedAt);
+    // A probe can turn a 401 into local-only mode; decide with the mode it left behind.
+    return blocked ?? handlerFor(surface)({ payload: hook.payload, mode: auth.mode(), receivedAt: hook.receivedAt });
+  });
+
   return {
-    // The plugin's own intent tools are decided before this runs; they need the backend anyway and fail on their own.
-    decide: withIntent(runtime, async (hook: HookContext) => {
-      const surface = hook.session.surface;
-      if (hook.payload.event !== "PreToolUse") return handlerFor(surface)(hook);
-      const blocked = await posture(surface, hook.payload, hook.receivedAt);
-      // A probe can turn a 401 into local-only mode; decide with the mode it left behind.
-      return blocked ?? handlerFor(surface)({ payload: hook.payload, mode: auth.mode(), receivedAt: hook.receivedAt });
-    }),
+    decide: async (hook: HookContext) => {
+      await followLogin();
+      return intentDecide(hook);
+    },
     observe(event) {
       intent.observe(event);
       if (event.kind === "session_start") syncOrg();
@@ -312,6 +386,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
         kick() {},
         async stop() {
           unsubscribe();
+          unfollow();
           policy.stop();
           bundle.stop();
         },
