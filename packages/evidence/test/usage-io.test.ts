@@ -1,15 +1,39 @@
 import { describe, expect, test } from "bun:test";
 import { createUsageClient, parseSessionState } from "../src/io/backend-usage.ts";
 import { repoOf, sessionTitle, toStepUsage } from "../src/usage/source.ts";
-import { login, uploads } from "./support.ts";
+import { edgesFor, login, stubBackend, uploads } from "./support.ts";
 
 const ROOT = "conv-root-7f3a";
 
 describe("usage client", () => {
-  test("sends titles because the installed SDK accepts the antigravity title source", async () => {
-    const up = uploads(() => null);
+  const batch = { generation: "0b9f6c56-3d0e-4c4e-9c55-2f1f4c6b8a10", batchId: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", snapshots: [], calls: [], sessions: [{ sessionId: ROOT, title: "Refactor auth", titleSource: "antigravity-session-title", titleUpdatedAt: new Date(0).toISOString() }] };
+
+  test("a login origin with no paired proxy keeps usage for later instead of refusing it", async () => {
+    const up = uploads(() => null, edgesFor(undefined, () => undefined));
     const client = await createUsageClient(login("http://127.0.0.1:9"), up);
-    expect(client.titles).toBe(true);
+    expect(await client.initialize()).toMatchObject({ ok: false, retryable: true });
+    expect(await client.send(batch)).toMatchObject({ ok: false, retryable: true });
+    expect(await client.reportRun("not-a-uuid", { mode: "history", sequence: 1, phase: "discovering", discovered: 0 })).toMatchObject({ ok: false, retryable: false });
+    expect(up.reports).toEqual([]);
+  });
+
+  test("usage goes to the proxy, a rejected key is held and a relogin refusal asks for relogin", async () => {
+    const answers = [{ status: 401, body: { code: "key_rejected" } }, { status: 403, body: { error: "relogin_required", reason: "this key was replaced" } }];
+    const backend = stubBackend({ "POST /v1/usage/batch": () => answers.shift() ?? { status: 500 } });
+    const origin = stubBackend({});
+    try {
+      const up = uploads(() => null, edgesFor(undefined, () => backend.url));
+      const client = await createUsageClient(login(origin.url), up);
+      expect(await client.send(batch)).toMatchObject({ ok: false, status: 401, retryable: true });
+      expect(await client.send(batch)).toMatchObject({ ok: false, status: 403, retryable: true, relogin: true });
+      expect(up.reports).toEqual([{ status: 401, body: expect.anything() }, { status: 403, body: { error: "relogin_required" } }]);
+      expect(origin.requests).toEqual([]);
+      expect(backend.requests.length).toBeGreaterThan(0);
+      expect(backend.requests.map((r) => r.headers.get("x-api-key"))).toEqual(backend.requests.map(() => login(origin.url).apiKey));
+    } finally {
+      backend.stop();
+      origin.stop();
+    }
   });
 
   test("a session file that does not parse yields an empty state instead of throwing", () => {

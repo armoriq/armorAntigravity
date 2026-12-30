@@ -23,12 +23,12 @@ export function usageBackend(extra: Record<string, Handler> = {}, opts: { genera
   const uninitialized = { status: 409, body: { message: "Initialize the usage stream first" } };
   const runs = new Map<string, { applied: boolean; completedAt: string | null }>();
   const backend = stubBackend({
-    "POST /dashboard/token-usage/stream": () => {
+    "POST /v1/usage/stream": () => {
       initialized = true;
       current = generations.shift() ?? current;
       return { body: { generation: current } };
     },
-    "POST /dashboard/token-usage/batch": (r) => {
+    "POST /v1/usage/batch": (r) => {
       if (!initialized) return uninitialized;
       const b = batchOf(r);
       const refused = opts.refuse?.();
@@ -42,7 +42,7 @@ export function usageBackend(extra: Record<string, Handler> = {}, opts: { genera
         },
       };
     },
-    "PUT /dashboard/token-usage/runs/*": (r) => {
+    "PUT /v1/usage/runs/*": (r) => {
       if (!initialized) return uninitialized;
       const runId = r.path.split("/").pop() ?? "";
       const phase = isRecord(r.body) ? r.body.phase : null;
@@ -50,8 +50,8 @@ export function usageBackend(extra: Record<string, Handler> = {}, opts: { genera
       runs.set(runId, run);
       return { body: { applied: true, run: { runId, completedAt: run.completedAt } } };
     },
-    "POST /dashboard/token-usage/latency": () => ({ body: { recorded: true } }),
+    "POST /v1/usage/latency": () => ({ body: { recorded: true } }),
     ...extra,
   });
-  return { ...backend, batches: () => backend.hits("POST", "/dashboard/token-usage/batch").map(batchOf), runs };
+  return { ...backend, batches: () => backend.hits("POST", "/v1/usage/batch").map(batchOf), runs };
 }

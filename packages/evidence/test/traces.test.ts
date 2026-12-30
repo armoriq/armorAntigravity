@@ -1,11 +1,11 @@
-import { parsePolicyLease, type SpooledSpan, type SpooledSpanBatch } from "@armoriq/sdk";
+import { parsePolicyLease, type SpooledSpan, type SpooledSpanBatch } from "@armoriq/sdk-dev";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { canonicalModel } from "../src/model.ts";
 import { createTraceSpool } from "../src/io/trace-spool.ts";
 import { createTracePump } from "../src/pumps/traces.ts";
-import { login, quietLog, stubBackend, tempDir, until, uploads } from "./support.ts";
+import { edgesFor, login, quietLog, stubBackend, tempDir, until, uploads } from "./support.ts";
 
 const lease = () => parsePolicyLease({ captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
 
@@ -113,6 +113,30 @@ describe("trace pump across turns", () => {
     await pump.stop();
     expect(spooled(tmp.dir)).toHaveLength(0);
     expect(quietLog.lines.slice(logged).filter((l) => l.message === "traces: spool ship incomplete")).toEqual([]);
+  });
+});
+
+describe("trace routing", () => {
+  test("the lease and the spans go to the proxy the login pairs with, never to the login origin", async () => {
+    const tmp = tempDir();
+    const origin = stubBackend({});
+    const proxy = stubBackend({
+      "GET /v1/telemetry/lease": () => ({ body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
+      "POST /v1/traces": () => ({ status: 200, body: {} }),
+    });
+    cleanups.push(tmp.cleanup, origin.stop, proxy.stop);
+    const up = uploads(() => login(origin.url), edgesFor(undefined, () => proxy.url));
+    const pump = createTracePump({ dataDir: tmp.dir, uploads: up, log: quietLog }, { intervalMs: 60_000 });
+    pump.start();
+    const at = Date.now();
+    pump.record({ kind: "turn_start", sessionId: CONV, at });
+    pump.record({ kind: "turn_end", sessionId: CONV, at: at + 1 });
+    pump.kick();
+    await until(() => proxy.hits("POST", "/v1/traces").length > 0, 8_000);
+    await pump.stop();
+    expect(proxy.hits("GET", "/v1/telemetry/lease").length).toBeGreaterThan(0);
+    expect(proxy.hits("GET", "/v1/telemetry/lease")[0]?.headers.get("x-api-key")).toBe(login(origin.url).apiKey);
+    expect(origin.requests).toEqual([]);
   });
 });
 

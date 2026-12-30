@@ -23,7 +23,6 @@ export type Pump = { readonly name: string; kick(): void; stop(): Promise<void> 
 
 export type AuthView = {
   readonly client: Uploads["client"];
-  readonly headers: Uploads["headers"];
   uploadLogin(): ReturnType<Uploads["login"]>;
   signedInLogin(): ReturnType<Uploads["login"]>;
   reportStatus(status: number, body: unknown, source: "mint" | "upload"): void;
@@ -74,7 +73,6 @@ export const callIdOf = (conversationId: string, stepIdx: number) => `${conversa
 export function uploadsFrom(auth: AuthView, edges: EdgesView, outcomes: OutcomesView): Uploads {
   return {
     client: auth.client,
-    headers: auth.headers,
     login: () => auth.uploadLogin(),
     rowLogin: () => auth.signedInLogin(),
     edge: (login) => edges.for(login),

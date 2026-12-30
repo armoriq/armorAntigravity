@@ -1,6 +1,6 @@
 import { toAuditRow, type Decision, type Session, type SessionID } from "@armorantigravity/core";
 import type { HookPayload } from "@armorantigravity/protocol";
-import type { SpooledSpanBatch } from "@armoriq/sdk";
+import type { SpooledSpanBatch } from "@armoriq/sdk-dev";
 import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -29,9 +29,9 @@ function spans(dataDir: string) {
 test("audit, usage, latency and traces all carry the raw conversationId as the session id", async () => {
   const backend = usageBackend({
     "POST /v1/audit": (r) => ({ body: { written: 1, failures: [] as unknown[], rows: r.body } }),
-    "GET /observability/policy/lease": () => ({ body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
+    "GET /v1/telemetry/lease": () => ({ body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
     "POST /v1/traces": () => ({ status: 503, body: {} }),
-    "GET /api-keys/device-history-sync": () => ({ body: { requestId: null, requestedAt: null } }),
+    "GET /v1/account/device-history": () => ({ body: { requestId: null, requestedAt: null } }),
   });
   const tmp = tempDir();
   cleanups.push(backend.stop, tmp.cleanup);
@@ -50,7 +50,7 @@ test("audit, usage, latency and traces all carry the raw conversationId as the s
   const registration = evidencePlugin({ source, onRecorder: (r) => (recorder = r) }).setup({
     log: quietLog,
     paths: { dataDir: tmp.dir },
-    auth: { client: up.client, headers: up.headers, uploadLogin: up.login, signedInLogin: up.login, reportStatus: (s, b) => up.report(s, b) },
+    auth: { client: up.client, uploadLogin: up.login, signedInLogin: up.login, reportStatus: (s, b) => up.report(s, b) },
     edges: { for: (login) => up.edge(login) },
     reachability: { note: (login, outcome) => up.outcome(login, outcome) },
   });
@@ -88,13 +88,13 @@ test("audit, usage, latency and traces all carry the raw conversationId as the s
   );
   registration.observe({ kind: "turn_end", session, at: t0 + 3_000 });
 
-  await until(() => backend.hits("POST", "/v1/audit").length > 0 && backend.batches().length > 0 && backend.hits("POST", "/dashboard/token-usage/latency").length > 0, 8_000);
+  await until(() => backend.hits("POST", "/v1/audit").length > 0 && backend.batches().length > 0 && backend.hits("POST", "/v1/usage/latency").length > 0, 8_000);
   await until(() => spans(tmp.dir).some((s) => s.name === "armoriq.agent.run"), 8_000);
   for (const pump of registration.pumps) await pump.stop();
 
   const auditRow = (backend.hits("POST", "/v1/audit")[0]?.body as { rows: Array<{ session_id: string; agent_id: string; client_id: string; client_row_id: string; input: Record<string, unknown> }> }).rows[0];
   const batch = backend.batches()[0];
-  const latency = backend.hits("POST", "/dashboard/token-usage/latency")[0]?.body as { sessionId: string; product: string; sampleCount: number; totalMs: number };
+  const latency = backend.hits("POST", "/v1/usage/latency")[0]?.body as { sessionId: string; product: string; sampleCount: number; totalMs: number };
   const traced = spans(tmp.dir);
   const root = traced.find((s) => s.name === "armoriq.agent.run");
   const tool = traced.find((s) => s.attributes["armoriq.tool.name"] === "run_command" && s.attributes["armoriq.policy.decision"] === undefined);

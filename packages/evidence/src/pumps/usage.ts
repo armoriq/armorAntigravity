@@ -199,14 +199,14 @@ export function createUsagePump(deps: EvidenceDeps, options: UsagePumpOptions = 
     return { ok: true, value: res.value.generation };
   }
 
-  async function capture(dir: string, sessionId: string, generation: string, deviceName: string, run: RunTag | null, titles: boolean): Promise<void> {
+  async function capture(dir: string, sessionId: string, generation: string, deviceName: string, run: RunTag | null): Promise<void> {
     await updateSession(dir, sessionId, async (state) => {
       const queued = await queuedFor(dir, generation, sessionId);
       const known: Record<string, string> = run ? {} : { ...state.refused, ...acknowledgedIn(state, generation), ...queued.known };
       const knownCalls = new Set([...(state.refusedCalls ?? []), ...sentCallsIn(state, generation), ...queued.calls]);
       const changed = changedBuckets(bucketByHour(state.steps), known);
       const fresh = state.steps.filter((s) => !knownCalls.has(callKey(s)));
-      const title = titles ? unsentTitle(state, generation, queued.titles) : null;
+      const title = unsentTitle(state, generation, queued.titles);
       if (changed.length || fresh.length || title) {
         const snapshots = changed.length ? toSnapshots(changed, await allocateRevision(dir)) : [];
         if (run) for (const s of snapshots) run.hours.add(runHour(s));
@@ -310,7 +310,7 @@ export function createUsagePump(deps: EvidenceDeps, options: UsagePumpOptions = 
       if (!only) dirty.set(dir, new Set());
       for (const [i, id] of todo.entries()) {
         try {
-          await capture(dir, id, gen.value, login.deviceName, only?.run ?? null, c.titles);
+          await capture(dir, id, gen.value, login.deviceName, only?.run ?? null);
           if (only) dirty.get(dir)?.delete(id);
         } catch (e) {
           if (!only) for (const left of todo.slice(i)) markDirty(dir, left);

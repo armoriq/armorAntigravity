@@ -1,4 +1,4 @@
-import type { RecordTokenLatencyPayload } from "@armoriq/sdk";
+import type { RecordTokenLatencyPayload } from "@armoriq/sdk-dev/plugin";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PRODUCT, type EvidenceDeps } from "../context.ts";
@@ -39,7 +39,7 @@ export function createLatencyPump(deps: EvidenceDeps & { usage: Pick<UsagePump, 
   const savePending = () => writeJson(pendingPath, [...touched]);
 
   const store = (async () => {
-    const { TurnTimingStore } = await import("@armoriq/sdk");
+    const { TurnTimingStore } = await import("@armoriq/sdk-dev/plugin");
     return new TurnTimingStore(path.join(dir, "turns"));
   })();
 
@@ -62,7 +62,7 @@ export function createLatencyPump(deps: EvidenceDeps & { usage: Pick<UsagePump, 
   async function send(): Promise<void> {
     const ready = await deps.usage.client();
     if (!ready) return;
-    const { turnLatencyPayloads } = await import("@armoriq/sdk");
+    const { turnLatencyPayloads } = await import("@armoriq/sdk-dev/plugin");
     const s = await store;
     for (const sessionId of [...touched]) {
       touched.delete(sessionId);
@@ -108,7 +108,6 @@ export function createLatencyPump(deps: EvidenceDeps & { usage: Pick<UsagePump, 
     async stop() {
       kick();
       stopped = true;
-      // The SDK retries a latency post for up to two minutes; what is not sent stays pending on disk.
       let deadline: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([chain, new Promise<void>((resolve) => (deadline = setTimeout(resolve, options.stopDeadlineMs ?? STOP_DEADLINE_MS)))]);
       clearTimeout(deadline);

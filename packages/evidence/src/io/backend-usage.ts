@@ -8,11 +8,11 @@ import {
   type UsageCallSession,
   type UsageSnapshot,
 } from "@armorantigravity/core";
-import type { RecordTokenLatencyPayload, TokenUsageBatch, TokenUsageSessionTitle, UsageCallResult, UsageRunReport } from "@armoriq/sdk";
+import type { RecordTokenLatencyPayload, TokenUsageBatch, UsageCallResult, UsageClient as SdkUsageClient, UsageRunReport } from "@armoriq/sdk-dev/plugin";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PRODUCT, TITLE_SOURCE, type Uploads } from "../context.ts";
+import { PRODUCT, type ReadyEdge, type Uploads } from "../context.ts";
 import { isRecord } from "./http.ts";
 
 export type UsageBatch = {
@@ -30,9 +30,6 @@ export type UsageResult<T> =
   | { ok: false; status?: number; retryable: boolean; retryAfterMs?: number; reason: string; relogin?: boolean };
 
 export interface UsageClient {
-  // False while the installed SDK refuses this product's title source client-side; titles then
-  // stay unsent instead of being recorded as refused.
-  readonly titles: boolean;
   initialize(): Promise<UsageResult<{ generation: string }>>;
   send(batch: UsageBatch): Promise<UsageResult<unknown>>;
   reportRun(runId: string, report: UsageRunReport): Promise<UsageResult<{ historyCompleted: boolean }>>;
@@ -46,8 +43,22 @@ export const isFenced = (r: UsageResult<unknown>) => !r.ok && r.status === 409 &
 
 // The SDK client is loaded only from a pump, never on the hook path.
 export async function createUsageClient(login: Login, uploads: Uploads): Promise<UsageClient> {
-  const sdk = await import("@armoriq/sdk");
-  const client = new sdk.ArmorIQClient({ apiKey: login.apiKey, backendEndpoint: login.backend, product: PRODUCT, client: uploads.client });
+  const sdk = await import("@armoriq/sdk-dev/plugin");
+  const call = async <T>(run: (client: SdkUsageClient) => Promise<UsageCallResult<T>>): Promise<UsageCallResult<T>> => {
+    const edge = uploads.edge(login);
+    if (!edge) return { ok: false, retryable: true, reason: "no edge for this login" };
+    let threw = false;
+    const watched: ReadyEdge = {
+      ...edge,
+      request: (...args: Parameters<ReadyEdge["request"]>) =>
+        edge.request(...args).catch((error: unknown) => {
+          threw = true;
+          throw error;
+        }),
+    };
+    const r = await run(sdk.usageClient(watched, login.apiKey));
+    return !r.ok && r.status === undefined && threw ? { ...r, retryable: true } : r;
+  };
   const result = <T>(r: UsageCallResult<T>): UsageResult<T> => {
     if (r.ok) return { ok: true, value: r.value };
     if (r.status !== undefined) uploads.report(r.status, r.reloginRequired ? { error: "relogin_required" } : { message: r.reason });
@@ -62,43 +73,28 @@ export async function createUsageClient(login: Login, uploads: Uploads): Promise
       ...(r.reloginRequired ? { relogin: true } : {}),
     };
   };
-  const titles = await titleSourceAccepted();
   return {
-    titles,
-    initialize: async () => result(await client.initializeUsageStream()),
-    send: async (batch) => result(await client.recordTokenUsageBatch(toSdkBatch(batch, titles))),
+    initialize: async () => result(await call((c) => c.initializeUsageStream())),
+    send: async (batch) => result(await call((c) => c.recordTokenUsageBatch(toSdkBatch(batch)))),
     async reportRun(runId, report) {
-      const r = result(await client.reportUsageRun(runId, report));
+      const r = result(await call((c) => c.reportUsageRun(runId, report)));
       if (!r.ok) return r;
       // conmap marks the device's history request done on the run's complete report.
       const run: unknown = isRecord(r.value) ? r.value.run : null;
       return { ok: true, value: { historyCompleted: isRecord(run) && typeof run.completedAt === "string" } };
     },
     async recordLatency(payload) {
-      const r = await client.recordTokenLatency(payload);
+      const r = await call((c) => c.recordTokenLatency(payload));
       if (r.ok) return { ok: true, value: null };
       return { ok: false, retryable: true, reason: r.reason ?? "latency upload failed", ...(r.status === undefined ? {} : { status: r.status }) };
     },
   };
 }
 
-type SdkTitleSource = TokenUsageSessionTitle["titleSource"];
+type SdkTitleSource = NonNullable<TokenUsageBatch["sessions"]>[number]["titleSource"];
 
-// The SDK checks titleSource against its own list before any request. Asking it, rather than
-// pinning a version, lets a newer SDK that knows this product's source enable titles unchanged.
-async function titleSourceAccepted(): Promise<boolean> {
-  const { batchError } = await import("@armoriq/sdk/dist/usage_sync.js");
-  const id = randomUUID();
-  const title = { sessionId: "probe", title: "probe", titleSource: TITLE_SOURCE, titleUpdatedAt: new Date().toISOString() };
-  // Deliberately outside the SDK's type: the probe asks whether its runtime list has the source.
-  const error = batchError({ generation: id, batchId: id, snapshots: [], sessions: [title] } as unknown as TokenUsageBatch);
-  return !(typeof error === "string" && error.includes("titleSource"));
-}
-
-function toSdkBatch(batch: UsageBatch, titles: boolean): TokenUsageBatch {
-  // Only reached when titleSourceAccepted() saw the SDK accept TITLE_SOURCE, the one source queued.
-  const sessions = titles ? batch.sessions.map((t) => ({ ...t, titleSource: t.titleSource as SdkTitleSource })) : [];
-  return { ...batch, sessions };
+function toSdkBatch(batch: UsageBatch): TokenUsageBatch {
+  return { ...batch, sessions: batch.sessions.map((t) => ({ ...t, titleSource: t.titleSource as SdkTitleSource })) };
 }
 
 export const newBatchId = () => randomUUID();

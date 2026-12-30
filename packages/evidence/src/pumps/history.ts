@@ -1,11 +1,11 @@
 import type { Login } from "@armorantigravity/core";
-import type { UsageRunReport } from "@armoriq/sdk";
+import type { UsageRunReport } from "@armoriq/sdk-dev/plugin";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { EvidenceDeps } from "../context.ts";
 import { writeJson, type UsageClient } from "../io/backend-usage.ts";
-import { authHeaders, isRecord, parseJson } from "../io/http.ts";
+import { isRecord, parseJson } from "../io/http.ts";
 import { observeConversation } from "../usage/observe.ts";
 import type { ConversationRef, UsageSource } from "../usage/source.ts";
 import type { Outcome, RunTag, UsagePump } from "./usage.ts";
@@ -42,16 +42,15 @@ function parseState(raw: unknown): State {
   return { discovered: raw.discovered === true, discovery: parseRun(raw.discovery), history: parseRun(raw.history) };
 }
 
-// GET /api-keys/device-history-sync: the open request for this key's device and product, or null.
 export async function pendingHistoryRequest(login: Login, deps: EvidenceDeps, timeoutMs = TIMEOUT_MS): Promise<{ ok: true; requestId: string | null } | { ok: false; reason: string }> {
+  const edge = deps.uploads.edge(login);
+  if (!edge) return { ok: false, reason: "no edge for this login" };
   try {
-    const res = await fetch(`${login.backend}/api-keys/device-history-sync?deviceId=${encodeURIComponent(login.deviceId)}`, {
-      headers: authHeaders(login, deps.uploads),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = parseJson(await res.text());
+    const { ROUTES } = await import("@armoriq/sdk-dev/plugin");
+    const res = await edge.request(ROUTES.accountDeviceHistory, "background", { query: { deviceId: login.deviceId }, timeoutMs, retries: 0 });
+    const body: unknown = res.data;
     deps.uploads.report(res.status, body);
-    if (!res.ok) return { ok: false, reason: `device-history-sync returned ${res.status}` };
+    if (res.status < 200 || res.status >= 300) return { ok: false, reason: `device history returned ${res.status}` };
     return { ok: true, requestId: isRecord(body) && typeof body.requestId === "string" ? body.requestId : null };
   } catch (error) {
     return { ok: false, reason: String(error) };

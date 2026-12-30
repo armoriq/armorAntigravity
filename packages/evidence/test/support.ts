@@ -5,7 +5,7 @@ import path from "node:path";
 import { createPluginEdge, type PluginEdge } from "@armoriq/sdk-dev/plugin";
 import type { ReadyEdge, Uploads } from "../src/context.ts";
 
-export type Recorded = { method: string; path: string; body: unknown; headers: Headers };
+export type Recorded = { method: string; path: string; query: URLSearchParams; body: unknown; headers: Headers };
 export type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
 export type Handler = (req: Recorded) => Reply | Promise<Reply>;
 
@@ -23,7 +23,7 @@ export function stubBackend(routes: Record<string, Handler>) {
       } catch {
         body = text;
       }
-      const rec: Recorded = { method: request.method, path: url.pathname, body, headers: request.headers };
+      const rec: Recorded = { method: request.method, path: url.pathname, query: url.searchParams, body, headers: request.headers };
       requests.push(rec);
       const key = Object.keys(routes).find((k) => {
         const [method, p] = k.split(" ");
@@ -56,14 +56,15 @@ export function login(backend: string, overrides: Partial<Login> = {}): Login {
   };
 }
 
-export function edgesFor(client = { product: "armorantigravity", version: "0.1.0" }) {
+export function edgesFor(client = { product: "armorantigravity", version: "0.1.0" }, proxy: (login: Login) => string | undefined = (login) => login.backend) {
   const edges = new Map<string, PluginEdge>();
   return {
     for(login: Login): ReadyEdge | null {
       const key = `${login.backend}\n${login.apiKey}`;
       let edge = edges.get(key);
       if (!edge) {
-        edge = createPluginEdge({ loginOrigin: login.backend, proxyEndpoint: login.backend, csrgEndpoint: login.backend, apiKey: login.apiKey, client, monitorAware: true, inProcessHook: false });
+        const proxyEndpoint = proxy(login);
+        edge = createPluginEdge({ loginOrigin: login.backend, ...(proxyEndpoint ? { proxyEndpoint } : {}), csrgEndpoint: login.backend, apiKey: login.apiKey, client, monitorAware: true, inProcessHook: false });
         edges.set(key, edge);
       }
       return edge.kind === "ready" ? edge : null;
@@ -76,7 +77,6 @@ export function uploads(current: () => Login | null, edges = edgesFor()): Upload
   const outcomes: unknown[] = [];
   return {
     client: { product: "armorantigravity", version: "0.1.0" },
-    headers: { "X-ArmorIQ-Client": "armorantigravity/0.1.0" },
     login: current,
     rowLogin: current,
     edge: (login) => edges.for(login),
