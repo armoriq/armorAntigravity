@@ -6,7 +6,6 @@ import { conversationKey, type Plan, type Token } from "../src/types.ts";
 const NOW = 1_000_000;
 
 const plan: Plan = {
-  id: "plan-9",
   hash: "h",
   goal: "fix the build",
   steps: [{ action: "run_command", tool: "run_command" }],
@@ -24,12 +23,14 @@ const active = (over: Partial<Extract<Token, { status: "active" }>> = {}): Token
   ...over,
 });
 
-function conv(id: string, over: Partial<Conversation> = {}): Conversation {
+type Root = Conversation & { token: Token | null };
+
+function conv(id: string, over: Partial<Root> = {}): Root {
   const ref = { surface: "cli" as const, conversationId: id };
   return { key: conversationKey(ref), ref, parent: null, plan, token: active(), stepCursor: 0, turn: 1, revisionsThisTurn: 0, lastActivity: NOW, ...over };
 }
 
-const check = (root: Conversation | null, tool: string, readOnly = false) => checkIntent({ root, tool, args: {}, readOnly, now: NOW });
+const check = (root: Root | null, tool: string, readOnly = false) => checkIntent({ root, token: root?.token ?? null, tool, args: {}, readOnly, now: NOW });
 
 describe("checkIntent order", () => {
   test("read-only tools skip the plan but honour the backend's lists", () => {
@@ -136,7 +137,7 @@ describe("drift output", () => {
   test("an expired-token row keeps plan_id", () => {
     const expired: IntentVerdict = { kind: "deny", code: "intent_token_expired", reason: "r" };
     const root = conv("root");
-    expect(intentAuditRow({ verdict: expired, conversation: root, root, tool: "run_command", input: {}, userId: null, at: NOW }).plan_id).toBe("plan-9");
+    expect(intentAuditRow({ verdict: expired, conversation: root, root, planId: "plan-9", tool: "run_command", input: {}, userId: null, at: NOW }).plan_id).toBe("plan-9");
   });
 
   test("policy span results", () => {

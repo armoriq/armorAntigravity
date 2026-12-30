@@ -23,7 +23,6 @@ export interface PlanStep {
 }
 
 export interface Plan {
-  readonly id: string;
   readonly hash: string;
   readonly goal: string;
   readonly steps: readonly PlanStep[];
@@ -32,7 +31,7 @@ export interface Plan {
   readonly registeredInMessage: string;
 }
 
-export type Draft = Omit<Plan, "id">;
+export type Draft = Plan;
 
 export type Token =
   | {

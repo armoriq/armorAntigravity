@@ -3,6 +3,7 @@ import { isHookEvent, PROTOCOL_VERSION, type HookEvent } from "@armorantigravity
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { armoriqPlugins } from "../src/armoriq.ts";
@@ -52,6 +53,8 @@ function stubBackend() {
   const history = { relogin: false };
   const mcp = { servers: [] as string[] };
   const planCheck: { now: Record<string, unknown> } = { now: { validated: false } };
+  const minted = () => Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", jwt_token: "jwt", expires_at: new Date(Date.now() + 3_600_000).toISOString(), policy_validation: planCheck.now });
+  const tokens: { answer: () => Response | Promise<Response> } = { answer: minted };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -79,10 +82,8 @@ function stubBackend() {
         return new Response("", { status: 500 });
       }
       if (route === "GET /v1/policy/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
-      // The fields the SDK's getIntentToken reads from conmap's /iap/sdk/token.
-      if (route === "POST /iap/sdk/token") {
-        return Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", token: { expires_at: Date.now() / 1000 + 3600, signature: "sig" }, jwt_token: "jwt", policy_validation: planCheck.now });
-      }
+      if (route === "POST /v1/tokens") return tokens.answer();
+      if (route === "POST /v1/trust/revoke") return Response.json({ revoked: true });
       if (route === "POST /v1/audit") {
         const rows = isRows(json) ? json.rows : [];
         return Response.json({ written: rows.length, failures: [] });
@@ -94,7 +95,7 @@ function stubBackend() {
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -155,7 +156,7 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
 
-  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("enforce");
@@ -190,10 +191,16 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   expect(await hook(at(7))).toBeNull();
   expect(await hook(at(53))).toBeNull();
 
-  const mints = backend.seen.filter((r) => r.path === "/iap/sdk/token");
+  const mints = backend.seen.filter((r) => r.path === "/v1/tokens");
   expect(mints).toHaveLength(1);
   const free = { free: null };
-  expect(JSON.stringify(mints[0]?.body)).toContain(JSON.stringify({ inputs: { CommandLine: free, Cwd: free, IsDaemon: free, RunPersistent: free, WaitMsBeforeAsync: free } }));
+  expect(mints[0]?.body).toMatchObject({
+    plan: { version: "2", goal: plan.goal, steps: [{ mcp: "antigravity", tool: "run_command", arguments: { CommandLine: free, Cwd: free, IsDaemon: free, RunPersistent: free, WaitMsBeforeAsync: free } }] },
+    agent_id: "armorantigravity",
+    user_id: "user-1",
+    context_id: runCommand.stdin.conversationId,
+    trigger: { turn: 1, request_sha256: createHash("sha256").update(plan.goal).digest("hex") },
+  });
   await daemon.stop();
   daemon = null;
 
@@ -288,7 +295,7 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
-  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
 
@@ -314,7 +321,7 @@ async function signedInDaemon(): Promise<RunningDaemon> {
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
-  const started = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  const started = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
   return started;
@@ -357,7 +364,7 @@ test("backend down while signed in: reads run, writes, shell and MCP are blocked
   expect(uploaded()).toEqual([]);
   await daemon.stop();
   backend.health.now = "up";
-  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => uploaded().length >= 3, 15_000);
 
   const summary = uploaded().map((r) => [r.tool, r.status, r.capability, typeof r.error_message === "string" ? r.error_message.split(":")[0] : null]);
@@ -388,7 +395,7 @@ test("a 401 from the backend blocks every non-read call and asks for a new login
 
   await daemon.stop();
   backend.health.now = "up";
-  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => uploaded().length >= 2, 15_000);
   expect(uploaded().map((r) => [r.tool, r.status, typeof r.error_message === "string" ? r.error_message.split(":").slice(0, 2).join(":") : null])).toEqual([
     ["write_to_file", "blocked", "backend_unreachable: login_rejected"],
@@ -476,7 +483,7 @@ test("a Quiet workspace: every captured call runs, nothing reaches the agent, an
     ]),
   );
   expect(rows.find((r) => r.tool === "search_web")?.would_be_reason).toContain("org-no-web-search");
-  expect(backend.seen.some((r) => r.path === "/iap/sdk/enforce" || r.path === "/iap/sdk/token")).toBe(false);
+  expect(backend.seen.some((r) => r.path === "/iap/sdk/enforce" || r.path === "/v1/tokens")).toBe(false);
 }, 60_000);
 
 test("a Block workspace: an MCP call the user approves at the prompt runs, and its row has no would_be", async () => {
@@ -545,12 +552,12 @@ test("a plan with an open file path is refused through mcp_outcome without a min
   const open = { goal: "Read a file", steps: [{ mcp: "agspike-global", tool: "read", arguments: { path: { free: null } } }] };
   expect(await hook(registerOf(open, 40))).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", open)).toEqual({ v: 1, id: "mcp-1", text: 'Plan rejected: Step 1 (read): "path" is a file path and must be its exact value.' });
-  expect(backend.seen.filter((r) => r.path === "/iap/sdk/token")).toHaveLength(0);
+  expect(backend.seen.filter((r) => r.path === "/v1/tokens")).toHaveLength(0);
 
   const edit = { goal: "Edit notes", steps: [{ tool: "replace_file_content", arguments: { TargetFile: "/Users/dev/src/ws/notes.txt" } }] };
   expect(await hook(registerOf(edit, 41))).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", edit)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 1 steps\./) });
-  expect(backend.seen.filter((r) => r.path === "/iap/sdk/token")).toHaveLength(1);
+  expect(backend.seen.filter((r) => r.path === "/v1/tokens")).toHaveLength(1);
 
   const write = r3.get(11)!;
   const multi = (name: string): Capture => ({ event: "PreToolUse", stdin: { ...write.stdin, toolCall: { name, args: { TargetFile: "/Users/dev/src/ws/notes.txt", ReplacementChunks: [{ TargetContent: "spike", ReplacementContent: "SPIKE" }] } } } });
@@ -629,8 +636,89 @@ test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG
   await daemon.stop();
 
   backend.mode.now = "shadow";
-  daemon = await startDaemon({ env: { ARMORIQ_ORG_MODE: "enforce", ARMORIQ_PROXY_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  daemon = await startDaemon({ env: { ARMORIQ_ORG_MODE: "enforce", ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
   await until(() => backend.seen.filter((r) => r.path === "/v1/policy/profiles/active").length >= 3);
   await Bun.sleep(100);
   expect(daemon.auth.mode()).toBe("enforce");
+}, 60_000);
+
+function registerOf(plan: unknown, stepIdx: number, tool = "register_intent_plan"): Capture {
+  const mcp = captured().get(35)!;
+  return { event: "PreToolUse", stdin: { ...mcp.stdin, stepIdx, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: tool, Arguments: plan } } } };
+}
+
+async function registered(plan: unknown, stepIdx: number): Promise<unknown> {
+  expect(await hook(registerOf(plan, stepIdx))).toEqual({ decision: "allow" });
+  const answer = await mcpOutcome(daemon!.paths.socket, "register_intent_plan", plan);
+  return typeof answer === "object" && answer !== null && "text" in answer ? answer.text : answer;
+}
+
+const SHELL_PLAN = { goal: "Run the build", steps: [{ tool: "run_command", arguments: {} }] };
+const tokenBodies = () => backend.seen.filter((r) => r.path === "/v1/tokens").map((r) => r.body);
+
+test("a mint held past the register wait answers pending and denies intent_token_pending, and a plan registered meanwhile is the one minted", async () => {
+  daemon = await signedInDaemon();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  backend.tokens.answer = async () => {
+    await held;
+    return backend.minted();
+  };
+  const first = await timed(registered(SHELL_PLAN, 40));
+  expect(first.value).toBe("Intent registered: 1 steps. ArmorIQ is still issuing the intent token; side-effecting calls are denied until it arrives, so retry them in a few seconds.");
+  expect(first.ms).toBeGreaterThanOrEqual(6_000);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_token_pending]") });
+
+  backend.tokens.answer = backend.minted;
+  const write = { goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: {} }] };
+  const second = registered(write, 41);
+  await Bun.sleep(500);
+  release();
+  expect(await second).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  expect(tokenBodies().map((b) => (b as { plan: { goal: string } }).plan.goal)).toEqual([SHELL_PLAN.goal, write.goal]);
+  expect(await hook(captured().get(11)!)).toEqual({ decision: "allow" });
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_drift]") });
+}, 60_000);
+
+const REFUSALS: [string, () => Response, string, string][] = [
+  ["a 500", () => Response.json({ error: "internal" }, { status: 500 }), "ArmorIQ is still issuing the intent token", "[intent_token_pending]"],
+  ["a 402", () => Response.json({ error: "quota_exceeded", message: "over quota" }, { status: 402 }), "(billing_blocked)", "[billing_blocked]"],
+  ["a plan_format 400", () => Response.json({ error: "plan_format", path: "steps[0].arguments", message: "must name CommandLine" }, { status: 400 }), "ArmorIQ refused the plan (steps[0].arguments: must name CommandLine)", "[intent_plan_refused]: ArmorIQ refused the intent plan (steps[0].arguments: must name CommandLine)"],
+  ["a 401 key_rejected", () => Response.json({ error: "key_rejected", message: "Invalid or expired API key" }, { status: 401 }), "local-only mode", "[login_rejected]"],
+];
+
+test.each(REFUSALS)("%s from /v1/tokens never lets the planned call run, and the register answer says why", async (_status, answer, said, denied) => {
+  daemon = await signedInDaemon();
+  backend.tokens.answer = answer;
+  expect(await registered(SHELL_PLAN, 40)).toContain(said);
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining(denied) });
+}, 60_000);
+
+test.each(REFUSALS.slice(0, 3))("the audit row of a call denied after %s has no plan_id", async (_status, answer) => {
+  daemon = await signedInDaemon();
+  backend.tokens.answer = answer;
+  await registered(SHELL_PLAN, 40);
+  await hook(captured().get(3)!);
+  await until(() => uploaded().some((r) => r.tool === "run_command"), 15_000);
+  const row = uploaded().find((r) => r.tool === "run_command");
+  expect([row?.status, "plan_id" in (row ?? {})]).toEqual(["blocked", false]);
+}, 60_000);
+
+test("trust_revoke clears the plan and revokes its token with cascade, and shutdown revokes the next live token", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  expect(await hook(registerOf({ reason: "done" }, 41, "trust_revoke"))).toEqual({ decision: "allow" });
+  expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_plan_missing]") });
+  const revokes = () => backend.seen.filter((r) => r.path === "/v1/trust/revoke").map((r) => r.body);
+  await until(() => revokes().length === 1);
+  expect(revokes()).toEqual([{ token: "jwt", planId: "plan-wiring-1", reason: "done", cascade: true }]);
+
+  expect(await registered(SHELL_PLAN, 42)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  await daemon.stop();
+  daemon = null;
+  expect(revokes()).toEqual([
+    { token: "jwt", planId: "plan-wiring-1", reason: "done", cascade: true },
+    { token: "jwt", planId: "plan-wiring-1", reason: "armoriq-agd shutting down", cascade: true },
+  ]);
+  expect(tokenBodies()).toHaveLength(2);
 }, 60_000);

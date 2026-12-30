@@ -1,13 +1,12 @@
 import type { HookPayload, HookResponse, Surface, ToolDecision } from "@armorantigravity/protocol";
 import { basename, dirname } from "node:path";
-import { createSdkBackend, type ClientIdentity } from "./backend.ts";
 import { INTENT_DIRECTIVE, planningDraftNote } from "./directive.ts";
 import { createOwnTools, ownToolCall, type OwnTool } from "./own-tools.ts";
 import { isPlainObject } from "./plan.ts";
 import { createTokenPump } from "./pump.ts";
 import { createRegistry, type Conversation, type Registry } from "./registry.ts";
 import { createSubagentLinker } from "./subagents.ts";
-import { conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type IntentBackend, type Log, type Login, type Mode, type PolicyView } from "./types.ts";
+import { conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type IntentKeeper, type Log, type Login, type Mode, type PolicyView, type Token } from "./types.ts";
 
 type PreToolUse = Extract<HookPayload, { event: "PreToolUse" }>;
 
@@ -25,18 +24,13 @@ const FILE_WRITE_TOOLS: ReadonlyMap<string, string> = new Map([
 ]);
 
 export interface IntentRuntimeOptions {
-  readonly client: ClientIdentity;
   login(): Login | null;
+  keeper(): IntentKeeper | null;
   mode(): Mode;
   policy(): PolicyView;
   knownMcpServers?(): Iterable<string>;
-  // The compiled local policy for the mint body; see compileMintPolicy.
-  mintPolicy(): Record<string, unknown> | undefined;
   audit(row: AuditRow): void;
-  onRelogin?(reason: string): void;
-  onUnauthorized?(): void;
   readonly log: Log;
-  readonly backend?: IntentBackend;
   readonly now?: () => number;
   readonly fileExists?: (path: string) => boolean;
 }
@@ -50,6 +44,7 @@ export interface IntentRuntime {
   ownToolDecision(surface: Surface, payload: PreToolUse): Promise<ToolDecision | null>;
   // The conversation whose plan and token a check uses; a subagent resolves to its root.
   root(ref: ConversationRef): Conversation | null;
+  token(conv: Conversation | null): Token | null;
   // PreInvocation response: the plan directive, only in enforce mode and only while no plan is registered.
   preInvocation(surface: Surface, payload: HookPayload): HookResponse;
   mcpOutcome(tool: OwnTool, args: unknown, waitMs: number): Promise<string | null>;
@@ -60,21 +55,19 @@ export interface IntentRuntime {
 export function createIntentRuntime(opts: IntentRuntimeOptions): IntentRuntime {
   const now = opts.now ?? Date.now;
   const registry = createRegistry(now);
-  const backend = opts.backend ?? createSdkBackend({ client: opts.client, mintPolicy: () => opts.mintPolicy() });
+  const pump = createTokenPump({ registry, keeper: opts.keeper, log: opts.log, now });
   const tools = createOwnTools({
     registry,
-    backend,
     login: opts.login,
+    keeper: opts.keeper,
+    revoke: pump.revoke,
     mode: opts.mode,
     policy: opts.policy,
     audit: opts.audit,
     log: opts.log,
     now,
     ...(opts.knownMcpServers ? { knownMcpServers: opts.knownMcpServers } : {}),
-    ...(opts.onRelogin ? { onRelogin: opts.onRelogin } : {}),
-    ...(opts.onUnauthorized ? { onUnauthorized: opts.onUnauthorized } : {}),
   });
-  const pump = createTokenPump({ registry, backend, login: opts.login, log: opts.log, now, ...(opts.onUnauthorized ? { onUnauthorized: opts.onUnauthorized } : {}) });
   const linker = createSubagentLinker(registry, now, opts.fileExists);
   const drafts = new Map<ConversationKey, string>();
   const childMessagedAt = new Map<ConversationKey, number>();
@@ -120,6 +113,8 @@ export function createIntentRuntime(opts: IntentRuntimeOptions): IntentRuntime {
             if (parent) childMessagedAt.set(parent, now());
           }
           notePlanArtifact(ref, payload);
+          const root = registry.root(key);
+          if (root) void opts.keeper()?.store(root.ref.surface).touch(root.ref.conversationId);
           return;
         }
         case "Stop":
@@ -144,6 +139,7 @@ export function createIntentRuntime(opts: IntentRuntimeOptions): IntentRuntime {
     },
 
     root: (ref) => registry.root(conversationKey(ref)),
+    token: tools.token,
 
     preInvocation(surface, payload) {
       if (opts.mode() !== "enforce") return null;
@@ -151,7 +147,8 @@ export function createIntentRuntime(opts: IntentRuntimeOptions): IntentRuntime {
       // An unlinked subagent told to register would get a plan of its own and escape the parent's.
       if (!conv || conv.parent !== null || linker.mightBeChild(conv.ref)) return null;
       const root = registry.root(conv.key);
-      if (root?.plan && root.plan.id !== "") return null;
+      const status = tools.token(root)?.status;
+      if (root?.plan && (status === "active" || status === "pending")) return null;
       const draft = drafts.get(conv.key);
       const text = draft ? `${INTENT_DIRECTIVE}\n\n${planningDraftNote(draft)}` : INTENT_DIRECTIVE;
       // ASSUMPTION(P0): an ephemeralMessage reaches the model for this invocation only; the rules file stays the

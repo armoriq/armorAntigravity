@@ -1,11 +1,10 @@
-import { conversationKey, type ConversationKey, type ConversationRef, type Plan, type Token } from "./types.ts";
+import { conversationKey, type ConversationKey, type ConversationRef, type Plan } from "./types.ts";
 
 export interface Conversation {
   readonly key: ConversationKey;
   readonly ref: ConversationRef;
   readonly parent: ConversationKey | null;
   readonly plan: Plan | null;
-  readonly token: Token | null;
   readonly stepCursor: number;
   readonly turn: number;
   readonly revisionsThisTurn: number;
@@ -22,8 +21,7 @@ export interface Registry {
   root(key: ConversationKey): Conversation | null;
   link(child: ConversationRef, parent: ConversationRef): boolean;
   beginTurn(key: ConversationKey): void;
-  setPlan(key: ConversationKey, plan: Plan, token: Token | null): void;
-  setToken(key: ConversationKey, token: Token): void;
+  setPlan(key: ConversationKey, plan: Plan): void;
   clearPlan(key: ConversationKey): void;
   noteRevision(key: ConversationKey): void;
   advance(key: ConversationKey, stepIndex: number): void;
@@ -46,7 +44,6 @@ export function createRegistry(now: () => number = Date.now): Registry {
       ref: { surface: ref.surface, conversationId: ref.conversationId },
       parent: null,
       plan: null,
-      token: null,
       stepCursor: 0,
       turn: 0,
       revisionsThisTurn: 0,
@@ -89,22 +86,15 @@ export function createRegistry(now: () => number = Date.now): Registry {
         c.lastActivity = now();
       }),
 
-    setPlan: (key, plan, token) =>
+    setPlan: (key, plan) =>
       update(key, (c) => {
         c.plan = plan;
-        c.token = token;
         c.stepCursor = 0;
-      }),
-
-    setToken: (key, token) =>
-      update(key, (c) => {
-        c.token = token;
       }),
 
     clearPlan: (key) =>
       update(key, (c) => {
         c.plan = null;
-        c.token = null;
         c.stepCursor = 0;
       }),
 

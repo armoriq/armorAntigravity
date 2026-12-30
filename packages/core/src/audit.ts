@@ -61,7 +61,7 @@ function matchedStep({ status, decision, root }: AuditInput): { index: number; a
 function optionalFields(input: AuditInput): Partial<AuditRow> {
   const out: Partial<AuditRow> = {};
   const plan = input.root.plan;
-  if (plan && !isPlanless(input.decision)) out.plan_id = plan.id;
+  if (plan?.id && !isPlanless(input.decision)) out.plan_id = plan.id;
   if (input.userId) out.user_id = input.userId;
   if (input.userEmail) out.user_email = input.userEmail;
   if (input.status === "success") out.output = { title: input.call.tool, output: clip(input.output ?? "") };

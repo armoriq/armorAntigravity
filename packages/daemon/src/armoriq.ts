@@ -27,13 +27,16 @@ import {
   conversationKey,
   createIntentRuntime,
   createSessionStores,
+  intentKeeper,
   intentRegistration,
   OWN_TOOLS,
   ownToolName,
   withIntent,
   type Conversation,
+  type IntentKeeper,
   type IntentRuntime,
   type PolicyView,
+  type Token,
 } from "@armorantigravity/intent";
 import type { HookPayload, HookResponse, Surface } from "@armorantigravity/protocol";
 import { parseJsonc } from "@armorantigravity/protocol/jsonc";
@@ -151,29 +154,31 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     void mcpGate.sync();
   };
 
+  const stores = createSessionStores();
+  const keeper = createKeeperRunner({ stores, edges: ctx.edges, auth, log });
+  const currentKeeper = (): IntentKeeper | null => {
+    const login = auth.uploadLogin();
+    const edge = login ? ctx.edges.for(login) : null;
+    return login && edge ? intentKeeper(stores, edge, () => keeper.kick(login)) : null;
+  };
   const runtime: IntentRuntime = createIntentRuntime({
-    client: auth.client,
     login: () => auth.uploadLogin(),
+    keeper: currentKeeper,
     mode: () => auth.mode(),
     policy: () => policyView(policy.current().policy),
     knownMcpServers: () => [...mcpGate.statuses().keys(), ...configuredMcpServers()],
-    mintPolicy: () => undefined,
     // Intent rows come from the plugin's own MCP tools.
     audit: (row) => recorder.audit({ ...row, capability: "mcp" }, { surface: surfaceOf(runtime, row.session_id) }),
-    // The intent backend flags relogin only for this exact response (sdk isReloginRequired).
-    onRelogin: () => auth.reportStatus(403, { error: "relogin_required" }, "mint"),
-    onUnauthorized: () => auth.reportStatus(401, null, "mint"),
     log,
   });
   const intent = intentRegistration(runtime);
-  const keeper = createKeeperRunner({ stores: createSessionStores(), edges: ctx.edges, auth, log });
 
   const sessions = (surface: Surface, id: SessionID): SessionPair => {
     const ref = { surface, conversationId: id };
     const own = runtime.registry.get(conversationKey(ref)) ?? runtime.registry.open(ref);
     const root = runtime.root(ref) ?? own;
-    const rootSession = toCoreSession(root, null);
-    return { session: root === own ? rootSession : toCoreSession(own, rootSession.id), root: rootSession };
+    const rootSession = toCoreSession(root, null, runtime.token(root));
+    return { session: root === own ? rootSession : toCoreSession(own, rootSession.id, null), root: rootSession };
   };
 
   const open = new Map<string, OpenCall>();
@@ -257,9 +262,9 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
   // so each surface gets its own handler.
   const signedPlan = (surface: Surface, conversationId: string): SignedPlan | null => {
     const root = runtime.root({ surface, conversationId });
-    const token = root?.token;
-    if (!root?.plan?.id || token?.status !== "active" || !token.jwt) return null;
-    return { planId: root.plan.id, jwt: token.jwt };
+    const token = runtime.token(root);
+    if (!root?.plan || token?.status !== "active" || !token.jwt) return null;
+    return { planId: token.planId, jwt: token.jwt };
   };
   const handlers = new Map<Surface, (hook: HookInput) => HookResponse | Promise<HookResponse>>();
   const handlerFor = (surface: Surface) => {
@@ -348,13 +353,13 @@ function toSessionId(id: string): SessionID {
   return id;
 }
 
-function toCoreSession(c: Conversation, parentId: SessionID | null): CoreSession {
+function toCoreSession(c: Conversation, parentId: SessionID | null, token: Token | null): CoreSession {
   return {
     id: toSessionId(c.ref.conversationId),
     parentId,
     mode: "enforce",
-    plan: c.plan,
-    token: c.token,
+    plan: c.plan && { ...c.plan, id: token?.status === "active" ? token.planId : "" },
+    token,
     stepCursor: c.stepCursor,
     revisionsThisMessage: c.revisionsThisTurn,
     currentMessageId: `turn-${c.turn}`,

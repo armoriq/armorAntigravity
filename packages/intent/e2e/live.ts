@@ -1,18 +1,19 @@
 // Drives the intent, token and drift flows against a real ArmorIQ backend and prints every request on the wire.
 // Usage: HOME=<sandbox with .armoriq/credentials.json> bun packages/intent/e2e/live.ts <profile> <conversationId>
+import { createPluginEdge, tick } from "@armoriq/sdk-dev/plugin";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   checkIntent,
-  compileMintPolicy,
   conversationKey,
   createOwnTools,
   createRegistry,
-  createSdkBackend,
+  createSessionStores,
   createTokenPump,
   denyReason,
   intentAuditRow,
+  intentKeeper,
   policySpanResult,
   type AuditRow,
   type Login,
@@ -51,20 +52,19 @@ const proxy = Bun.serve({
 });
 
 const login: Login = { backend: `http://localhost:${proxy.port}`, apiKey: field("apiKey"), userId: field("userId") };
-const statements = [
-  { id: "no-curl-pipe", effect: "forbid" as const, action: { eq: "run_command" }, principal: { type: "agent", id: "*" } },
-  { id: "allow-all", effect: "permit" as const, action: { eq: "*" }, principal: { type: "agent", id: "*" } },
-];
 const policy: PolicyView = { hash: "e2e-policy", intentRequired: true, evaluate: () => ({ effect: "permit", ruleId: null, reason: "" }) };
 const audit: AuditRow[] = [];
 const log = { info: console.log, warn: console.warn, error: console.error };
 const registry = createRegistry();
-const backend = createSdkBackend({
-  client: { product: "armorantigravity", version: "0.0.0-dev" },
-  mintPolicy: () => compileMintPolicy({ schemaVersion: "armor.policy.v1", statements }, policy.hash),
-});
-const tools = createOwnTools({ registry, backend, login: () => login, mode: () => "enforce", policy: () => policy, audit: (r) => audit.push(r), log });
-const pump = createTokenPump({ registry, backend, login: () => login, log });
+const env = (name: string) => process.env[name]?.trim() || undefined;
+const csrgEndpoint = env("ARMORIQ_CSRG_URL");
+const proxyEndpoint = env("ARMORIQ_PROXY_URL");
+const edge = createPluginEdge({ loginOrigin: upstream, apiKey: login.apiKey, client: { product: "armorantigravity", version: "0.0.0-dev" }, monitorAware: true, inProcessHook: false, ...(csrgEndpoint ? { csrgEndpoint } : {}), ...(proxyEndpoint ? { proxyEndpoint } : {}) });
+if (edge.kind !== "ready") throw new Error("the profile has no API key");
+const stores = createSessionStores();
+const keeper = intentKeeper(stores, edge, async () => void (await Promise.all(stores.of(edge.loginTag).map((store) => tick({ store, edge, userId: login.userId, agentId: "armorantigravity" })))));
+const pump = createTokenPump({ registry, keeper: () => keeper, log });
+const tools = createOwnTools({ registry, login: () => login, keeper: () => keeper, revoke: pump.revoke, mode: () => "enforce", policy: () => policy, audit: (r) => audit.push(r), log });
 
 const ref = { surface: "cli" as const, conversationId };
 const key = conversationKey(ref);
@@ -74,12 +74,13 @@ show("register_intent_plan", await tools.handle(ref, "register_intent_plan", { g
 show("MCP server outcome for the same call", await tools.outcome("register_intent_plan", { goal: "Run the test suite", steps: [{ tool: "run_command", description: "run tests", arguments: { CommandLine: "bun test" } }] }, 100));
 
 const args = { TargetFile: "/repo/src/secrets.ts", CodeContent: "export const x = 1;" };
-const verdict = checkIntent({ root: registry.root(key), tool: "write_to_file", args, readOnly: false, now: Date.now() });
+const verdict = checkIntent({ root: registry.root(key), token: tools.token(registry.root(key)), tool: "write_to_file", args, readOnly: false, now: Date.now() });
 show("drift verdict", verdict);
 if (verdict.kind !== "deny") throw new Error("expected intent_drift");
 show("hook reason", denyReason(verdict, { plan: registry.root(key)?.plan ?? null, tool: "write_to_file", args }));
 const root = registry.root(key)!;
-audit.push(intentAuditRow({ verdict, conversation: root, root, tool: "write_to_file", input: args, userId: login.userId, at: Date.now() }));
+const live = tools.token(root);
+audit.push(intentAuditRow({ verdict, conversation: root, root, ...(live?.status === "active" ? { planId: live.planId } : {}), tool: "write_to_file", input: args, userId: login.userId, at: Date.now() }));
 const span = policySpanResult(verdict);
 show("policy span result", span);
 const sdk = await import("@armoriq/sdk");
@@ -99,7 +100,6 @@ await telemetry.forceFlush();
 await telemetry.close();
 
 show("revision", await tools.handle(ref, "register_intent_plan", { goal: "Run tests and fix a file", steps: [{ tool: "run_command", arguments: {} }, { tool: "write_to_file", arguments: {} }], reason: "the test needs a fixture file" }));
-await tools.settled();
 show("trust_delegate", await tools.handle(ref, "trust_delegate", { delegatePublicKey: "ed25519:e2e-child", subtreePath: "/steps/[0]", targetAgent: "e2e-child" }));
 
 const auditRes = await fetch(`${login.backend}/iap/audit/batch`, {

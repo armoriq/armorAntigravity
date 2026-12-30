@@ -5,7 +5,7 @@ import type { HookPayload } from "@armorantigravity/protocol";
 import { checkIntent } from "../src/decision.ts";
 import { INTENT_DIRECTIVE } from "../src/directive.ts";
 import { createIntentRuntime } from "../src/runtime.ts";
-import { LOGIN, permitAll, recordingBackend, silentLog } from "./helpers.ts";
+import { LOGIN, permitAll, silentLog, standInKeeper } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "spike");
 const PARENT = "95c0238a-147e-4adc-942e-376c18a16f42";
@@ -22,16 +22,14 @@ const events: HookPayload[] = readFileSync(join(FIXTURE, "events.jsonl"), "utf8"
   });
 
 function runtime(opts: { mode?: "enforce" | "monitor"; fileExists?: (p: string) => boolean } = {}) {
-  const rec = recordingBackend();
+  const rec = standInKeeper();
   const rt = createIntentRuntime({
-    client: { product: "armorantigravity", version: "0.0.0" },
     login: () => (opts.mode === "monitor" ? null : LOGIN),
+    keeper: () => (opts.mode === "monitor" ? null : rec.keeper),
     mode: () => opts.mode ?? "enforce",
     policy: () => permitAll,
-    mintPolicy: () => undefined,
     audit: () => {},
     log: silentLog,
-    backend: rec.backend,
     ...(opts.fileExists ? { fileExists: opts.fileExists } : {}),
   });
   return { rt, rec };
@@ -71,8 +69,8 @@ describe("replay of the spike capture", () => {
     expect(rt.root({ surface: "cli", conversationId: CHILD })?.ref.conversationId).toBe(PARENT);
     expect(rt.root({ surface: "cli", conversationId: SECOND_CHILD })?.ref.conversationId).toBe(PARENT);
     const childRoot = rt.root({ surface: "cli", conversationId: CHILD });
-    expect(checkIntent({ root: childRoot, tool: "run_command", args: {}, readOnly: false, now: Date.now() })).toEqual({ kind: "allow", stepIndex: 1, paramMismatch: false });
-    expect(checkIntent({ root: childRoot, tool: "write_to_file", args: {}, readOnly: false, now: Date.now() })).toMatchObject({ code: "intent_drift" });
+    expect(checkIntent({ root: childRoot, token: rt.token(childRoot), tool: "run_command", args: {}, readOnly: false, now: Date.now() })).toEqual({ kind: "allow", stepIndex: 1, paramMismatch: false });
+    expect(checkIntent({ root: childRoot, token: rt.token(childRoot), tool: "write_to_file", args: {}, readOnly: false, now: Date.now() })).toMatchObject({ code: "intent_drift" });
   });
 
   test("the revision counter resets once per user message, not once per model invocation", async () => {
@@ -130,7 +128,6 @@ describe("planning mode draft", () => {
     const r = rt.preInvocation("cli", { ...base, event: "PreInvocation", invocationNum: 1, initialNumSteps: 0 });
     expect(JSON.stringify(r)).toContain(`Planning mode wrote ${target}.`);
   });
-
 
   test("a write of implementation_plan.md into the artifact directory is offered as a draft to register", () => {
     const { rt } = runtime();

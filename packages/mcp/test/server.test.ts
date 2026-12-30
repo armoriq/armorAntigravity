@@ -6,28 +6,16 @@ import { createServer as createSocketServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookPayload } from "@armorantigravity/protocol";
-import { createIntentRuntime, INTENT_DIRECTIVE, OWN_TOOLS, ownToolName, type IntentBackend } from "@armorantigravity/intent";
+import { createIntentRuntime, INTENT_DIRECTIVE, OWN_TOOLS, ownToolName } from "@armorantigravity/intent";
 import { NO_OUTCOME } from "../src/server.ts";
 
-const backend: IntentBackend = {
-  mint: async () => ({
-    ok: true,
-    value: { planId: "plan-1", token: { status: "active", jwt: "j", expiresAt: Date.UTC(2030, 0, 1), planId: "plan-1", deniedTools: new Set() } },
-  }),
-  reanchor: async () => ({ ok: true, value: { trustId: null } }),
-  revoke: async () => ({ ok: true, value: undefined }),
-  delegate: async () => ({ ok: false, retryable: false, reason: "unused" }),
-};
-
 const runtime = createIntentRuntime({
-  client: { product: "armorantigravity", version: "0.0.0" },
-  login: () => ({ backend: "http://unused", apiKey: "ak_test_x", userId: "u" }),
+  login: () => null,
+  keeper: () => null,
   mode: () => "enforce",
   policy: () => ({ hash: "h", intentRequired: true, evaluate: () => ({ effect: "permit", ruleId: null, reason: "" }) }),
-  mintPolicy: () => undefined,
   audit: () => {},
   log: { info() {}, warn() {}, error() {} },
-  backend,
 });
 
 const dir = mkdtempSync(join(tmpdir(), "agd-mcp-"));
@@ -95,8 +83,8 @@ describe("intent MCP server over stdio", () => {
     runtime.observe("cli", hook);
     expect(await runtime.ownToolDecision("cli", hook)).toEqual({ decision: "allow" });
     const result = await client.callTool({ name: "register_intent_plan", arguments: plan });
-    expect(textOf(result)).toBe("Intent registered: 1 steps. Token valid until 2030-01-01T00:00:00.000Z.");
-    expect(runtime.root({ surface: "cli", conversationId: "conv-mcp" })?.plan?.id).toBe("plan-1");
+    expect(textOf(result)).toBe("Intent recorded locally: 1 steps. ArmorIQ is not logged in, so calls are monitored, not enforced.");
+    expect(runtime.root({ surface: "cli", conversationId: "conv-mcp" })?.plan?.goal).toBe(plan.goal);
   });
 
   test("a call the hook never saw changes nothing and says so", async () => {

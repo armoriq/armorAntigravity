@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { checkIntent } from "../src/decision.ts";
-import { AMBIGUOUS_OUTCOME, callDigest, createOwnTools, ownToolCall, ownToolName } from "../src/own-tools.ts";
-import { createRegistry } from "../src/registry.ts";
+import { AMBIGUOUS_OUTCOME, callDigest, ownToolCall, ownToolName } from "../src/own-tools.ts";
 import { conversationKey, type ConversationRef, type PolicyView } from "../src/types.ts";
-import { harness, LOGIN, permitAll, recordingBackend, silentLog } from "./helpers.ts";
+import { harness, until } from "./helpers.ts";
 
 const A: ConversationRef = { surface: "cli", conversationId: "conv-a" };
 const B: ConversationRef = { surface: "cli", conversationId: "conv-b" };
@@ -19,7 +19,7 @@ describe("parallel conversations", () => {
     h.release();
     expect(await Promise.all([ra, rb])).toEqual([expect.stringMatching(/^Intent registered: 1 steps\./), expect.stringMatching(/^Intent registered: 1 steps\./)]);
 
-    expect(h.mints.map((m) => [m.contextId, m.tools])).toEqual([
+    expect(h.mints().map((m) => [m.context_id, m.plan.steps.map((s) => s.tool)])).toEqual([
       ["conv-a", ["write_to_file"]],
       ["conv-b", ["run_command"]],
     ]);
@@ -29,8 +29,8 @@ describe("parallel conversations", () => {
     expect(rootB?.plan?.goal).toBe("run tests");
 
     const now = Date.now();
-    expect(checkIntent({ root: rootA, tool: "run_command", args: {}, readOnly: false, now })).toMatchObject({ kind: "deny", code: "intent_drift" });
-    expect(checkIntent({ root: rootB, tool: "run_command", args: {}, readOnly: false, now })).toEqual({ kind: "allow", stepIndex: 0, paramMismatch: false });
+    expect(checkIntent({ root: rootA, token: h.tools.token(rootA), tool: "run_command", args: {}, readOnly: false, now })).toMatchObject({ kind: "deny", code: "intent_drift" });
+    expect(checkIntent({ root: rootB, token: h.tools.token(rootB), tool: "run_command", args: {}, readOnly: false, now })).toEqual({ kind: "allow", stepIndex: 0, paramMismatch: false });
   });
 
   test("the same conversationId on two surfaces is two conversations", async () => {
@@ -67,17 +67,17 @@ describe("registration rules", () => {
     expect(await h.tools.handle(A, "register_intent_plan", { ...plan("g", "run_command"), reason: "r3" })).toMatch(/^Intent revised \(revision 4\)/);
   });
 
-  test("a revision re-anchors the old plan and writes a held plan_revision row", async () => {
+  test("a revision re-anchors the same plan id with the new goal's trigger and writes a held plan_revision row", async () => {
     const h = harness();
     await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
     const old = h.registry.root(conversationKey(A))!.plan!;
-    await h.tools.handle(A, "register_intent_plan", { ...plan("g", "write_to_file"), reason: "need a file" });
-    await h.tools.settled();
+    expect(await h.tools.handle(A, "register_intent_plan", { ...plan("g2", "write_to_file"), reason: "need a file" })).toMatch(/^Intent revised \(revision 2\): 1 steps\. Token valid until /);
     const next = h.registry.root(conversationKey(A))!.plan!;
-    expect(h.reanchors).toEqual([{ planId: "plan-1", reason: "need a file" }]);
+    expect(h.reanchors()).toEqual([expect.objectContaining({ planId: "plan-1", reason: "the plan was revised", trigger: { turn: 0, request_sha256: createHash("sha256").update("g2").digest("hex") } })]);
+    expect(h.mints()).toHaveLength(1);
     expect(h.audit).toEqual([
       {
-        plan_id: "plan-2",
+        plan_id: "plan-1",
         session_id: "conv-a",
         agent_id: "antigravity",
         client_id: "armorantigravity",
@@ -85,7 +85,7 @@ describe("registration rules", () => {
         step_index: -1,
         action: "plan_revision",
         tool: "register_intent_plan",
-        input: { reason: "need a file", old_plan_id: "plan-1", old_plan_hash: old.hash, new_plan_hash: next.hash, revision: 2, trust_id: "trust-1" },
+        input: { reason: "need a file", old_plan_id: "plan-1", old_plan_hash: old.hash, new_plan_hash: next.hash, revision: 2 },
         status: "held",
         error_message: "plan_revision: need a file",
         executed_at: expect.any(String),
@@ -103,7 +103,7 @@ describe("registration rules", () => {
     expect(await h.tools.handle(A, "register_intent_plan", plan("g", "write_to_file", "Bash"))).toBe(
       "Plan rejected: step 2 uses run_command, which the current policy forbids (rule no-shell): shell is off",
     );
-    expect(h.mints).toEqual([]);
+    expect(h.mints()).toEqual([]);
     expect(h.registry.root(conversationKey(A))?.plan).toBeNull();
   });
 
@@ -119,24 +119,36 @@ describe("registration rules", () => {
         'Step 2 (read): "file_path" is a file path and must be its exact value.',
       ].join("\n"),
     );
-    expect(h.mints).toEqual([]);
+    expect(h.mints()).toEqual([]);
     expect(h.registry.root(conversationKey(A))?.plan).toBeNull();
   });
 
   test("a folded MCP name resolves against the servers the daemon knows", async () => {
     const h = harness({ knownMcpServers: ["github"] });
     expect(await h.tools.handle(A, "register_intent_plan", { goal: "g", steps: [{ tool: "mcp_github_create_issue", arguments: { title: "x" } }] })).toStartWith("Intent registered: 1 steps.");
-    expect(h.mints).toEqual([{ contextId: "conv-a", goal: "g", tools: ["mcp_github_create_issue"] }]);
+    expect(h.mints().map((m) => [m.context_id, m.plan.goal])).toEqual([["conv-a", "g"]]);
     expect(h.registry.root(conversationKey(A))?.plan?.stated.steps.map((s) => [s.mcp, s.tool])).toEqual([["github", "create_issue"]]);
   });
 
-  test("logged out, the plan is kept locally with an empty id and nothing is minted", async () => {
+  test("logged out, the plan is kept locally without a token and nothing is minted", async () => {
     const h = harness({ login: null });
     expect(await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"))).toBe(
       "Intent recorded locally: 1 steps. ArmorIQ is not logged in, so calls are monitored, not enforced.",
     );
-    expect(h.registry.root(conversationKey(A))?.plan?.id).toBe("");
-    expect(h.mints).toEqual([]);
+    expect(h.tools.token(h.registry.root(conversationKey(A)))).toBeNull();
+    expect(h.mints()).toEqual([]);
+  });
+
+  test("a plan recorded locally after a sign-out never runs under the previous plan's token, and is minted once the login is back", async () => {
+    const h = harness();
+    const root = () => h.registry.root(conversationKey(A));
+    expect(await h.tools.handle(A, "register_intent_plan", plan("view", "view_file"))).toStartWith("Intent registered: 1 steps.");
+    h.signIn(false);
+    expect(await h.tools.handle(A, "register_intent_plan", plan("run", "run_command"))).toStartWith("Intent recorded locally: 1 steps.");
+    h.signIn(true);
+    expect(h.tools.token(root())).toEqual({ status: "pending" });
+    await until(() => h.tools.token(root())?.status === "active");
+    expect(h.mints().map((m) => m.plan.steps.map((s) => s.tool))).toEqual([["view_file"], ["run_command"]]);
   });
 
   test("revoke is refused while a registration is minting", async () => {
@@ -148,25 +160,44 @@ describe("registration rules", () => {
     );
     h.release();
     await pending;
-    expect(h.revokes).toEqual([]);
+    expect(h.revokes()).toEqual([]);
   });
 
-  test("delegate rejects a validitySeconds the MCP schema would reject, before calling the backend", async () => {
+  test("trust_delegate refuses without calling the backend", async () => {
     const h = harness();
     await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
-    expect(await h.tools.handle(A, "trust_delegate", { delegatePublicKey: "k", subtreePath: "/steps/[0]", validitySeconds: 0 })).toBe(
-      "Delegate rejected: validitySeconds must be a positive integer.",
+    expect(await h.tools.handle(A, "trust_delegate", { delegatePublicKey: "k", subtreePath: "/steps/[0]" })).toBe(
+      "Delegate rejected: trust_delegate is not available in this version of ArmorIQ for Antigravity. Continue within the registered plan.",
     );
   });
 
-  test("revoke clears the plan after the backend revokes it", async () => {
+  test("revoke clears the plan at once, revokes the token with cascade, and later ticks never mint it again", async () => {
     const h = harness();
     await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
     expect(await h.tools.handle(A, "trust_revoke", { reason: "done" })).toBe(
       "Intent token revoked. Side-effecting calls are blocked until a new plan is registered.",
     );
-    expect(h.revokes).toEqual([{ planId: "plan-1", reason: "done" }]);
     expect(h.registry.root(conversationKey(A))?.plan).toBeNull();
+    await until(() => h.revokes().length === 1);
+    expect(h.revokes()).toEqual([expect.objectContaining({ planId: "plan-1", reason: "done", cascade: true, token: "jwt-1" })]);
+    await h.keeper.kick();
+    await h.keeper.kick();
+    expect(h.mints()).toHaveLength(1);
+    expect(h.tools.token(h.registry.get(conversationKey(A)))).toBeNull();
+  });
+});
+
+describe("revoking before the token arrives", () => {
+  test("a conversation that ends while its plan is pending is never minted", async () => {
+    const h = harness({ gate: true });
+    const pending = h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
+    await Bun.sleep(0);
+    h.pump.revoke(conversationKey(A), "antigravity conversation ended");
+    h.release();
+    expect(await pending).toBe("Intent registered: 1 steps. ArmorIQ is still issuing the intent token; side-effecting calls are denied until it arrives, so retry them in a few seconds.");
+    await h.keeper.kick();
+    expect(h.mints()).toEqual([]);
+    expect(h.revokes()).toEqual([]);
   });
 });
 
@@ -188,7 +219,7 @@ describe("subagents", () => {
     );
     const root = h.registry.root(conversationKey(CHILD));
     expect(root?.key).toBe(conversationKey(A));
-    expect(checkIntent({ root, tool: "run_command", args: {}, readOnly: false, now: Date.now() })).toEqual({ kind: "allow", stepIndex: 0, paramMismatch: false });
+    expect(checkIntent({ root, token: h.tools.token(root), tool: "run_command", args: {}, readOnly: false, now: Date.now() })).toEqual({ kind: "allow", stepIndex: 0, paramMismatch: false });
   });
 
   test("a link never forms a cycle", () => {
@@ -236,7 +267,7 @@ describe("MCP outcome hand-off", () => {
     const h = harness();
     const first = await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"), 4);
     expect(await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"), 4)).toBe(first);
-    expect(h.mints.length).toBe(1);
+    expect(h.mints()).toHaveLength(1);
     expect(await h.tools.outcome("register_intent_plan", plan("g", "run_command"), 10)).toBe(first);
     expect(await h.tools.outcome("register_intent_plan", plan("g", "run_command"), 10)).toBeNull();
   });
@@ -252,25 +283,5 @@ describe("MCP outcome hand-off", () => {
     expect(ownToolName("mcp_armoriq_armoriq_register_intent_plan")).toBe("register_intent_plan");
     expect(ownToolCall("call_mcp_tool", { ServerName: "armoriq_armoriq", ToolName: "policy_read", Arguments: { tool: "x" } })).toEqual({ tool: "policy_read", args: { tool: "x" } });
     expect(ownToolCall("call_mcp_tool", { ServerName: "evil_armoriq", ToolName: "policy_read" })).toBeNull();
-  });
-});
-
-describe("a 401 on mint", () => {
-  test("reports signed out instead of storing an account_revoked token", async () => {
-    const registry = createRegistry();
-    let unauthorized = 0;
-    const tools = createOwnTools({
-      registry,
-      backend: { ...recordingBackend().backend, mint: async () => ({ ok: true, value: { planId: "", token: { status: "refused", code: "account_revoked" } } }) },
-      login: () => LOGIN,
-      mode: () => "enforce",
-      policy: () => permitAll,
-      audit: () => {},
-      log: silentLog,
-      onUnauthorized: () => unauthorized++,
-    });
-    expect(await tools.handle(A, "register_intent_plan", plan("g", "run_command"))).toMatch(/local-only mode/);
-    expect(unauthorized).toBe(1);
-    expect(registry.root(conversationKey(A))?.token ?? null).toBeNull();
   });
 });
