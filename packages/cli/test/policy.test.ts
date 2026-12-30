@@ -251,9 +251,10 @@ describe("staging and confirm", () => {
   test.each(["git", "rm"])("deny %s blocks the program however it is run", (program) => {
     const staged = run(`add deny ${program}`);
     expect(staged.output).toContain(`+ policy1: deny program ${program}`);
+    expect(staged.output).toContain("Program rules are best effort");
     expect(run(`confirm ${proposalId(staged.output)}`).code).toBe(0);
     expect(run("list").output).toContain(`policy1: deny program ${program}`);
-    for (const command of [`${program} x`, `/usr/bin/${program} x`, `env ${program} x`, `sh -c '${program} x'`, `echo x | xargs ${program}`]) {
+    for (const command of [`${program} x`, `/usr/bin/${program} x`, `env ${program} x`, `sh -c '${program} x'`, `echo x | xargs ${program}`, `${program.toUpperCase()} x`, `arch -arm64 ${program} x`, `watch ${program} x`, `$(echo ${program}) x`, `echo '${program} x' | sh`]) {
       expect(shellEffect(command)).toBe("forbid");
     }
     expect(shellEffect("ls")).toBe("permit");
@@ -265,6 +266,12 @@ describe("staging and confirm", () => {
     expect(run(`confirm ${proposalId(staged.output)}`).code).toBe(0);
     expect(shellEffect("ls")).toBe("forbid");
     expect(enforced("run_command")).toBe("forbid");
+  });
+
+  test("deny sudo blocks sudo behind other wrappers", () => {
+    apply("add deny sudo");
+    for (const command of ["env sudo ls", "command sudo ls", "time sudo ls", "timeout 5 sudo ls"]) expect(shellEffect(command)).toBe("forbid");
+    expect(shellEffect("env ls")).toBe("permit");
   });
 
   test("hold and allow on a program keep the rest of run_command as it was", () => {

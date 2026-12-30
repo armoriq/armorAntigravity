@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { CompiledPolicy, CoreToolCall, PolicyEffect } from "./core-contract.ts";
 import { inlineCode, wordPattern } from "./guard.ts";
-import { parseShell, segmentText, type ShellSegment } from "./shell.ts";
+import { hasBraceList, isShellWithScript, parseShell, segmentText, type ShellSegment } from "./shell.ts";
 
 export const KNOWN_PROGRAMS = new Set([
   "git", "gh", "rm", "rmdir", "mv", "cp", "ln", "chmod", "chown", "sudo", "su", "dd", "kill", "pkill", "killall", "shutdown", "reboot",
@@ -14,14 +14,24 @@ export const KNOWN_PROGRAMS = new Set([
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+
+function unreadable(seg: ShellSegment): boolean {
+  const word = seg.argv[0] ?? "";
+  if (/[$`*?[]/.test(word) || hasBraceList(word) || word.includes("{}")) return true;
+  const reads = SHELLS.has(path.basename(word).toLowerCase()) && !isShellWithScript(seg.argv) && !seg.argv.slice(1).some((w) => !w.startsWith("-"));
+  return reads && seg.input && !seg.heredoc;
+}
+
 function programReadings(seg: ShellSegment): (readonly string[])[] {
-  const byName = (argv: readonly string[]) => (argv.length ? [path.basename(argv[0] ?? ""), ...argv.slice(1)] : argv);
-  const out = [seg.argv, seg.raw, byName(seg.argv), byName(seg.raw)];
-  const name = path.basename(seg.argv[0] ?? "");
-  if (/[*?[]/.test(name)) {
+  const byName = (argv: readonly string[]) => (argv.length ? [path.basename(argv[0] ?? "").toLowerCase(), ...argv.slice(1)] : argv);
+  const forms = [seg.argv, seg.raw, ...seg.steps];
+  const out = [...forms, ...forms.map(byName)];
+  if (unreadable(seg)) {
     let pattern: RegExp | null = null;
     try {
-      pattern = wordPattern(name);
+      const word = seg.argv[0] ?? "";
+      pattern = /\$\(|`/.test(word) || SHELLS.has(path.basename(word).toLowerCase()) ? null : wordPattern(path.basename(word));
     } catch {}
     for (const p of KNOWN_PROGRAMS) if (!pattern || pattern.test(p)) out.push([p, ...seg.argv.slice(1)]);
   }

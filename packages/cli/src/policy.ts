@@ -25,6 +25,7 @@ const DECISIONS: Readonly<Record<Effect, Decision>> = { permit: "allow", forbid:
 const WORDS: Readonly<Record<Effect, string>> = { permit: "allow", forbid: "deny", require_approval: "hold" };
 const TOOL_NAME = /^[A-Za-z0-9_.*:-]+$/;
 const PRELOAD_VAR = /^(NODE_OPTIONS|LD_PRELOAD|BUN_OPTIONS|DYLD_\w*|BUN_INSPECT\w*)$/;
+const PROGRAM_NOTE = "Program rules are best effort: they follow common wrappers and nested shells, but not aliases, copies of a program or code that builds a command at runtime.";
 const DIFF_LINES = 30;
 const LINE_CHARS = 160;
 const READ_TOOLS = ["view_file", "list_dir", "find_by_name", "grep_search"];
@@ -188,7 +189,7 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
     if (answer === "unavailable") return { code: 1, output: `Proposal ${id} was staged from a terminal. Replacing or cancelling it needs your approval in a system dialog, and none can be shown here. It expires at ${visible(p.expiresAt)}.` };
     return { code: 1, output: `Not changed: the dialog was cancelled or closed. ${id} is still staged.` };
   };
-  const stage = (statements: Statement[], decision: Decision, reason: string): PolicyResult => {
+  const stage = (statements: Statement[], decision: Decision, reason: string, note?: string): PolicyResult => {
     const proposed = normalize({ ...state.ir, defaults: { ...state.ir.defaults, decision }, statements });
     const proposalHash = canonicalPolicyHash(proposed);
     if (proposalHash === state.hash) return { code: 0, output: "No changes: the proposed policy is the same as the current one." };
@@ -210,6 +211,7 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
       output: [
         `Staged proposal ${next.proposalId} (${reason}), based on policy v${state.version}:`,
         diff(state.ir, proposed),
+        ...(note ? [note] : []),
         "",
         "Nothing is enforced until you approve it. Run this, then click Apply in the dialog that opens:",
         `  ${cli} policy confirm ${next.proposalId}`,
@@ -231,7 +233,7 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
     case "add": {
       let n = nextIdNumber(state.ir.statements);
       const added = command.rules.map((r) => statement(`policy${n++}`, r));
-      return stage([...state.ir.statements, ...added], state.ir.defaults.decision, `add ${command.rules.map((r) => `${WORDS[r.effect]} ${r.tool}`).join(", ")}`);
+      return stage([...state.ir.statements, ...added], state.ir.defaults.decision, `add ${command.rules.map((r) => `${WORDS[r.effect]} ${r.tool}`).join(", ")}`, command.rules.some((r) => r.program) ? PROGRAM_NOTE : undefined);
     }
     case "remove":
       if (!state.ir.statements.some((s) => s.id === command.id)) return { code: 1, output: `No rule with id ${command.id}. See armorantigravity policy list.` };
