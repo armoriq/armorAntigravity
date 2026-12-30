@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { CompiledPolicy, CoreToolCall, PolicyEffect } from "./core-contract.ts";
 import { parseShell, segmentText } from "./shell.ts";
 
@@ -28,7 +29,8 @@ export function segmentedPolicy(
       }
       // Each segment is judged as the program it runs and, when a wrapper
       // such as sudo or xargs fronts it, as written, so rules on either apply.
-      const texts = new Set(parsed.segments.flatMap((seg) => [segmentText(seg), segmentText({ ...seg, argv: seg.raw })]));
+      const byName = (argv: readonly string[]) => (argv.length ? [path.basename(argv[0] ?? ""), ...argv.slice(1)] : argv);
+      const texts = new Set(parsed.segments.flatMap((seg) => [seg.argv, seg.raw, byName(seg.argv), byName(seg.raw)].map((argv) => segmentText({ ...seg, argv }))));
       let worst = whole;
       for (const text of texts) {
         if (!text) continue;

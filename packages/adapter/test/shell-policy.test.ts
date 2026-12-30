@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CompiledPolicy, CoreToolCall, PolicyEffect, SessionID } from "../src/core-contract.ts";
+import { compileAntigravityPolicy } from "../src/product.ts";
 import { segmentedPolicy } from "../src/shell-policy.ts";
 
 // Program-level rules, as ArmorClaude's bash.program conditions read them: the first word.
@@ -82,5 +83,25 @@ describe("segmentedPolicy", () => {
   test("hash and intentRequired pass through", () => {
     const p = programPolicy({});
     expect(wrap(p)).toMatchObject({ hash: "h", intentRequired: true });
+  });
+});
+
+describe("program rules match the program by name", () => {
+  const compiled = compileAntigravityPolicy({
+    schemaVersion: "armor.policy.v1",
+    defaults: { decision: "allow" },
+    statements: [
+      { id: "no-git", effect: "forbid", principal: { type: "agent", id: "claude-code" }, action: { type: "tool", eq: "run_command" }, resource: { type: "workspace", scope: "current" }, conditions: [{ field: "bash.program", op: "in", value: ["git"] }] },
+    ],
+  });
+  if (!compiled.ok) throw new Error(compiled.error);
+  const policy = wrap(compiled.policy);
+
+  test.each(["git push", "/usr/bin/git push", "env git push", "command git push", "sh -c 'git push'", "echo main | xargs git push origin", "sudo /usr/local/bin/git push", "cd /repo && ./git push"])("%s is denied", (command) => {
+    expect(policy.evaluate(shellCall(command))).toMatchObject({ effect: "forbid", ruleId: "no-git" });
+  });
+
+  test.each(["gitk", "echo git", "ls /usr/bin/git"])("%s is allowed", (command) => {
+    expect(policy.evaluate(shellCall(command)).effect).toBe("permit");
   });
 });

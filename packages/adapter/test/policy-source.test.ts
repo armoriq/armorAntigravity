@@ -136,6 +136,34 @@ describe("org policy from the proxy's active profile route", () => {
     expect(src.current()).toBe(merged);
   });
 
+  test.each([
+    ["a local file without the flag", { ...forbid("local-deny", "write_to_file") }, false],
+    ["a local file that turns it on", { ...forbid("local-deny", "write_to_file"), intentRequired: true }, true],
+    ["a local file that turns it off", { version: 1, intentRequired: false, policy: forbid("local-deny", "write_to_file") }, false],
+  ])("workspace intent plans off, %s", async (_label, file, expected) => {
+    const backend = await profile(() => active(1, { ...allowAll("org-allow"), intentRequired: false }));
+    const { src } = source({ file, edge: () => backend.edgeFor("ak_test_1") });
+    await src.refresh();
+    expect(src.current().origin).toBe("backend");
+    expect(src.current().policy.intentRequired).toBe(expected);
+  });
+
+  test("workspace intent plans on stay on whatever the local file says", async () => {
+    const backend = await profile(() => active(1, allowAll("org-allow")));
+    const { src } = source({ file: { ...forbid("local-deny", "write_to_file"), intentRequired: false }, edge: () => backend.edgeFor("ak_test_1") });
+    await src.refresh();
+    expect(src.current().policy.intentRequired).toBe(true);
+  });
+
+  test("a local edit that adds the flag is picked up on top of the org policy", async () => {
+    const backend = await profile(() => active(1, { ...allowAll("org-allow"), intentRequired: false }));
+    const { src, path } = source({ file: forbid("local-deny", "write_to_file"), edge: () => backend.edgeFor("ak_test_1") });
+    await src.refresh();
+    expect(src.current().policy.intentRequired).toBe(false);
+    writeFileSync(path, JSON.stringify({ ...forbid("local-deny", "write_to_file"), intentRequired: true }));
+    await until(() => src.current().policy.intentRequired);
+  });
+
   test("org hold + local allow holds", async () => {
     const backend = await profile(() => active(1, hold("org-hold", "run_command")));
     const { src } = source({ file: allowAll("local-allow"), edge: () => backend.edgeFor("ak_test_1") });
