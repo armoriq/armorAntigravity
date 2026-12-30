@@ -27,11 +27,14 @@ export function guardPaths(home: string): string[] {
   ];
 }
 
-const POLICY_CONFIRM = /armorantigravity[\s\S]*\bpolicy\b[\s\S]*\bconfirm\b/i;
-
 function runsPolicyConfirm(command: string, home: string): boolean {
   const parsed = parseShell(command, { cwd: null, home });
-  if (!parsed.ok) return POLICY_CONFIRM.test(command);
+  if (!parsed.ok) {
+    const lower = command.toLowerCase();
+    const at = lower.indexOf("armorantigravity");
+    const policy = at < 0 ? -1 : lower.indexOf("policy", at);
+    return policy >= 0 && lower.indexOf("confirm", policy) >= 0;
+  }
   return parsed.segments.some((seg) => {
     const words = seg.raw.map((w) => w.toLowerCase());
     const at = words.findIndex((w) => path.basename(w) === "armorantigravity");
