@@ -143,7 +143,7 @@ export function intentAuditRow(args: {
     action: args.tool,
     tool: args.tool,
     input: isChild ? { ...args.input, [CHILD_SESSION_KEY]: conversation.ref.conversationId } : args.input,
-    status: verdict.kind === "deny" ? "blocked" : "held",
+    status: "blocked",
     error_message: error.slice(0, ERROR_MAX),
     executed_at: new Date(args.at).toISOString(),
   };

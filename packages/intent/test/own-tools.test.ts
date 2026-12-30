@@ -67,30 +67,13 @@ describe("registration rules", () => {
     expect(await h.tools.handle(A, "register_intent_plan", { ...plan("g", "run_command"), reason: "r3" })).toMatch(/^Intent revised \(revision 4\)/);
   });
 
-  test("a revision re-anchors the same plan id with the new goal's trigger and writes a held plan_revision row", async () => {
+  test("a revision re-anchors the same plan id with the new goal's trigger and sends no audit row, since ArmorIQ records the re-anchor", async () => {
     const h = harness();
     await h.tools.handle(A, "register_intent_plan", plan("g", "run_command"));
-    const old = h.registry.root(conversationKey(A))!.plan!;
     expect(await h.tools.handle(A, "register_intent_plan", { ...plan("g2", "write_to_file"), reason: "need a file" })).toMatch(/^Intent revised \(revision 2\): 1 steps\. Token valid until /);
-    const next = h.registry.root(conversationKey(A))!.plan!;
     expect(h.reanchors()).toEqual([expect.objectContaining({ planId: "plan-1", reason: "the plan was revised", trigger: { turn: 0, request_sha256: createHash("sha256").update("g2").digest("hex") } })]);
     expect(h.mints()).toHaveLength(1);
-    expect(h.audit).toEqual([
-      {
-        plan_id: "plan-1",
-        session_id: "conv-a",
-        agent_id: "antigravity",
-        client_id: "armorantigravity",
-        user_id: "user-1",
-        step_index: -1,
-        action: "plan_revision",
-        tool: "register_intent_plan",
-        input: { reason: "need a file", old_plan_id: "plan-1", old_plan_hash: old.hash, new_plan_hash: next.hash, revision: 2 },
-        status: "held",
-        error_message: "plan_revision: need a file",
-        executed_at: expect.any(String),
-      },
-    ]);
+    expect(h.audit).toEqual([]);
   });
 
   test("a step the local policy forbids rejects the whole plan", async () => {

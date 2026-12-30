@@ -53,7 +53,7 @@ export function toAuditRow(input: AuditInput, product: AuditProduct): AuditRow {
 }
 
 function matchedStep({ status, decision, root }: AuditInput): { index: number; action: string } | null {
-  if (status === "blocked" || status === "held" || decision?.kind !== "allow" || decision.stepIndex === null) return null;
+  if (status === "blocked" || decision?.kind !== "allow" || decision.stepIndex === null) return null;
   const step = root.plan?.steps[decision.stepIndex];
   return step ? { index: decision.stepIndex, action: step.action } : null;
 }
@@ -72,7 +72,7 @@ function optionalFields(input: AuditInput): Partial<AuditRow> {
   // A call that ran under workspace Monitor with a stop decision: Block would have stopped it. Outside
   // Monitor a stop decision on a call that ran means it was approved, so there is no would_be.
   const d = input.decision;
-  if (input.orgMonitor === true && d && d.kind !== "allow" && input.status !== "blocked" && input.status !== "held") {
+  if (input.orgMonitor === true && d && d.kind !== "allow" && input.status !== "blocked") {
     out.would_be = d.kind === "hold" ? "hold" : "block";
     out.would_be_code = d.kind === "hold" ? "approval_required" : d.code;
     out.would_be_reason = clip(d.reason);

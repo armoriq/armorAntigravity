@@ -23,7 +23,6 @@ import {
 import { DEFAULT_POLICY_SOURCE, toAuditRow, type AuditStatus, type Capability, type CompiledPolicy, type Decision, type Session as CoreSession, type SessionID, type ToolCall as CoreToolCall } from "@armorantigravity/core";
 import { callIdOf, createAgySource, evidencePlugin, type EvidenceRecorder } from "@armorantigravity/evidence";
 import {
-  AGENT_ID,
   conversationKey,
   createIntentRuntime,
   createSessionStores,
@@ -50,7 +49,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
 import { loginBinding, type AuthState, type FailClosed } from "./auth.ts";
-import { createHoldResolver, type SignedPlan } from "./hold.ts";
+import { approvedServers, createHoldResolver, type HoldSession } from "./hold.ts";
 import type { ReadyEdge } from "./edge.ts";
 import { createKeeperRunner } from "./keeper.ts";
 import type { Reachability } from "./reachability.ts";
@@ -87,7 +86,7 @@ function withAttribution<T extends { input: Record<string, unknown>; output?: Re
       ...(a.shadow.length ? { shadow: a.shadow.map((s) => ({ policy_id: s.policyId, policy_name: s.policyName, verdict: s.verdict, rule_id: s.rule })) } : {}),
     },
   };
-  if (a.v2 && (row.status === "blocked" || row.status === "held") && row.output === undefined) {
+  if (a.v2 && row.status === "blocked" && row.output === undefined) {
     row.output = { matchedPolicy: { policyId: a.v2.policyId, name: a.v2.policyName, policyVersion: a.v2.policyHash } };
   }
   return row;
@@ -159,6 +158,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     void mcpGate.sync();
   };
 
+  const knownMcpServers = () => [...mcpGate.statuses().keys(), ...configuredMcpServers()];
   const stores = createSessionStores();
   const keeper = createKeeperRunner({ stores, edges: ctx.edges, auth, log });
   const currentKeeper = (): IntentKeeper | null => {
@@ -171,7 +171,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     keeper: currentKeeper,
     mode: () => auth.mode(),
     policy: () => policyView(policy.current().policy),
-    knownMcpServers: () => [...mcpGate.statuses().keys(), ...configuredMcpServers()],
+    knownMcpServers,
     // Intent rows come from the plugin's own MCP tools.
     audit: (row) => recorder.audit({ ...row, capability: "mcp" }, { surface: surfaceOf(runtime, row.session_id) }),
     log,
@@ -279,19 +279,37 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       at: record.at,
     });
     const capability = capabilityOf(record.call);
-    if (record.status !== "allowed") auditRow(surface, call, decision, record.attribution, record.status, { at: record.at, durationMs: null, error: null, capability, orgMonitor: record.orgMonitor });
-    // A held call the user approves still runs; its result row comes from PostToolUse.
-    if (record.status !== "blocked") {
-      open.set(call.callId, { surface, call, decision, attribution: record.attribution, capability, at: record.at, orgMonitor: record.orgMonitor });
-      if (open.size > MAX_OPEN_CALLS) open.delete(open.keys().next().value ?? call.callId);
+    const opened: OpenCall = { surface, call, decision, attribution: record.attribution, capability, at: record.at, orgMonitor: record.orgMonitor };
+    if (record.status === "held" && record.decision.kind === "ask") return track(asking, opened);
+    if (record.status !== "allowed") return unanswered(opened);
+    track(open, opened);
+  };
+
+  const unanswered = (o: OpenCall) => auditRow(o.surface, o.call, o.decision, o.attribution, "blocked", { at: o.at, durationMs: null, error: null, capability: o.capability, orgMonitor: o.orgMonitor });
+
+  const asking = new Map<string, OpenCall>();
+  const track = (calls: Map<string, OpenCall>, o: OpenCall) => {
+    calls.set(o.call.callId, o);
+    if (calls.size <= MAX_OPEN_CALLS) return;
+    const [callId, oldest] = calls.entries().next().value ?? [o.call.callId, o];
+    calls.delete(callId);
+    if (calls === asking) unanswered(oldest);
+  };
+
+  const notRun = (conversationId: string | null) => {
+    for (const [callId, o] of asking) {
+      if (conversationId !== null && o.call.sessionId !== conversationId) continue;
+      asking.delete(callId);
+      unanswered(o);
     }
   };
 
   const onResult = (payload: PostToolUse, at: number) => {
     const callId = callIdOf(payload.conversationId, payload.stepIdx);
-    const opened = open.get(callId);
+    const opened = open.get(callId) ?? asking.get(callId);
     if (!opened) return;
     open.delete(callId);
+    asking.delete(callId);
     const status: AuditStatus = payload.error === "" ? "success" : "failed";
     auditRow(opened.surface, opened.call, opened.decision, opened.attribution, status, { at, durationMs: Math.max(0, at - opened.at), error: payload.error || null, capability: opened.capability, orgMonitor: opened.orgMonitor });
   };
@@ -324,15 +342,17 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     };
   };
 
+  const approved = approvedServers(path.join(ctx.paths.dataDir, "approvals"), log);
   const builtin = { armoriqDir: ctx.paths.armoriqDir, ownTools: new Set<string>(OWN_TOOLS), shadowedTools: new Set<string>() };
   const guard = { home, protectedPaths: guardPaths(home) };
   // createCoreDecide resolves a session from the conversationId alone, but intent keys plans by surface too,
   // so each surface gets its own handler.
-  const signedPlan = (surface: Surface, conversationId: string): SignedPlan | null => {
-    const root = runtime.root({ surface, conversationId });
-    const token = runtime.token(root);
-    if (!root?.plan || token?.status !== "active" || !token.jwt) return null;
-    return { planId: token.planId, jwt: token.jwt };
+  const holdSession = (surface: Surface, conversationId: string): HoldSession | null => {
+    const login = auth.uploadLogin();
+    const edge = login ? ctx.edges.for(login) : null;
+    if (!login || !edge) return null;
+    const ref = runtime.root({ surface, conversationId })?.ref ?? { surface, conversationId };
+    return { edge, store: stores.for(edge.loginTag, ref.surface), sessionId: ref.conversationId, userEmail: login.email };
   };
   const handlers = new Map<Surface, (hook: HookInput) => HookResponse | Promise<HookResponse>>();
   const handlerFor = (surface: Surface) => {
@@ -348,7 +368,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
         log,
         onDecision: (record) => onDecision(surface, record),
         orgMonitor: () => auth.orgMonitor(),
-        resolveHold: createHoldResolver({ access, plan: (id) => signedPlan(surface, id), agentId: AGENT_ID, builtinServer: AGENT_ID, log }),
+        resolveHold: createHoldResolver({ session: (id) => holdSession(surface, id), knownServers: () => new Set(knownMcpServers()), approved, log }),
       });
       handlers.set(surface, handler);
     }
@@ -374,11 +394,14 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       return intentDecide(hook);
     },
     observe(event) {
+      if (event.kind === "session_end") notRun(event.session.conversationId);
       intent.observe(event);
       if (event.kind === "session_start") syncOrg();
       if (event.kind === "hook" && event.hook.payload.event === "PostToolUse") onResult(event.hook.payload, event.hook.receivedAt);
+      if (event.kind === "hook" && event.hook.payload.event !== "PreToolUse" && event.hook.payload.event !== "PostToolUse") notRun(event.hook.payload.conversationId);
     },
     pumps: [
+      { name: "asks", kick() {}, stop: async () => notRun(null) },
       ...intent.pumps,
       { name: "keeper", kick() {}, stop: () => keeper.stop() },
       {

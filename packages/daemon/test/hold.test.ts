@@ -1,148 +1,135 @@
-import { expect, test } from "bun:test";
-import { mapToolCall, type HeldCall } from "@armorantigravity/adapter";
-import type { Login } from "../src/auth.ts";
-import { createHoldResolver, type SignedPlan } from "../src/hold.ts";
+import { mapToolCall, type HeldCall, type HoldResolver } from "@armorantigravity/adapter";
+import { createSessionStores } from "@armorantigravity/intent";
+import { startStandIn, type StandIn } from "@armoriq/sdk-dev/plugin/testing";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createEdges, type ReadyEdge } from "../src/edge.ts";
+import { approvedServers, createHoldResolver, type HoldSession } from "../src/hold.ts";
 
 const quiet = { info() {}, warn() {}, error() {} };
-const login: Login = { backend: "https://backend.test", apiKey: "ak_1", userId: "u", orgId: "o", email: "dev@acme.test", deviceId: "d", deviceName: "n" };
-const PLAN: SignedPlan = { planId: "8f0b2a8e-8f0b-4a8e-8f0b-2a8e8f0b2a8e", jwt: "h.p.s" };
 const writeArgs = { TargetFile: "/ws/notes.txt", CodeContent: "spike", toolAction: "Writing", toolSummary: "notes" };
+const POLICY = 'ArmorIQ policy "no-file-writes" holds write_to_file for approval';
 
-function held(rawArgs: Record<string, unknown> = writeArgs, name = "write_to_file"): HeldCall {
-  return {
-    conversationId: "c1",
-    stepIdx: 3,
-    call: mapToolCall({ name, args: rawArgs }),
-    rawArgs,
-    policyName: "no-file-writes",
-    ruleId: "v2:p1:write_to_file#0",
-    reason: 'ArmorIQ policy "no-file-writes" requires approval for this call (rule write_to_file#0)',
-  };
-}
+let csrg: StandIn;
+let edge: ReadyEdge;
+let stores: ReturnType<typeof createSessionStores>;
+let signedIn: boolean;
+let approvalsDir: string;
+let resolve: HoldResolver;
 
-type Call = { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> | null };
+beforeEach(async () => {
+  csrg = await startStandIn();
+  const ready = createEdges({ product: "armorantigravity", version: "0.0.0" }, { ARMORIQ_PROXY_URL: csrg.url, ARMORIQ_CSRG_URL: csrg.url }).for({ backend: csrg.url, apiKey: "ak_test_hold" });
+  if (!ready) throw new Error("no edge for the stand-in");
+  edge = ready;
+  stores = createSessionStores();
+  signedIn = true;
+  approvalsDir = path.join(mkdtempSync(path.join(tmpdir(), "agd-hold-")), "approvals");
+  resolve = resolver();
+});
+afterEach(() => {
+  csrg.close();
+  rmSync(path.dirname(approvalsDir), { recursive: true, force: true });
+});
 
-function setup(answers: Record<string, (body: Record<string, unknown> | null) => [number, unknown]>, plan: SignedPlan | null = PLAN) {
-  const calls: Call[] = [];
-  const resolve = createHoldResolver({
-    access: () => ({ login, client: "armorantigravity/test" }),
-    plan: () => plan,
-    agentId: "antigravity",
-    builtinServer: "antigravity",
+const store = () => stores.for(edge.loginTag, "ide");
+const resolver = () =>
+  createHoldResolver({
+    session: (id): HoldSession | null => (signedIn ? { edge, store: store(), sessionId: id, userEmail: "dev@acme.test" } : null),
+    knownServers: () => new Set(["github"]),
+    approved: approvedServers(approvalsDir, quiet),
     log: quiet,
-    fetch: async (url, init) => {
-      const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
-      calls.push({ url, method: init.method ?? "GET", headers: init.headers as Record<string, string>, body });
-      const path = new URL(url).pathname;
-      const answer = answers[path];
-      if (!answer) throw new Error(`unexpected request ${path}`);
-      const [status, data] = answer(body);
-      return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
-    },
   });
-  return { resolve, calls, paths: () => calls.map((c) => `${c.method} ${new URL(c.url).pathname}`) };
+const checks = () => csrg.requests.filter((r) => r.route === "check").map((r) => r.body as Record<string, unknown>);
+
+function held(): HeldCall {
+  return { conversationId: "conv-1", stepIdx: 3, call: mapToolCall({ name: "write_to_file", args: writeArgs }), rawArgs: writeArgs, policyName: "no-file-writes", ruleId: "v2:p1:write_to_file#0", reason: "requires approval" };
 }
 
-const stillHeld = (): [number, unknown] => [200, { allowed: false, enforcementAction: "hold", reason: "approval_required", message: "needs approval" }];
-const role = (): [number, unknown] => [200, { role: "org_member", limit: 0 }];
-
-test("a held call is checked with the token's agent and plan, then files one approval request named in the reason", async () => {
-  let filed = 0;
-  const { resolve, calls, paths } = setup({
-    "/iap/sdk/enforce": stillHeld,
-    "/delegation/my-role": role,
-    "/delegation/request": () => [201, { delegationId: `req-${++filed}`, status: "pending" }],
-  });
-  const decision = await resolve(held());
-  expect(decision).toEqual({
-    kind: "hold",
-    ruleId: "v2:p1:write_to_file#0",
-    reason: 'ArmorIQ policy "no-file-writes" holds write_to_file for approval (approval_required). Approval request req-1 is waiting for another member; retry after it is approved.',
-  });
-  expect(paths()).toEqual(["POST /iap/sdk/enforce", "GET /delegation/my-role", "POST /delegation/request"]);
-  const args = { TargetFile: "/ws/notes.txt", CodeContent: "spike" };
-  expect(calls[0]?.body).toEqual({ tool: "write_to_file", mcp: "antigravity", arguments: args, intent_token: { jwt_token: "h.p.s", plan_id: PLAN.planId }, agent_id: "antigravity", user_email: "dev@acme.test" });
-  expect(calls[2]?.body).toEqual({
-    tool: "write_to_file",
-    action: "execute",
-    arguments: args,
-    requesterEmail: "dev@acme.test",
-    requesterRole: "org_member",
-    requesterLimit: 0,
-    domain: "antigravity",
-    planId: PLAN.planId,
-    reason: "approval_required",
-  });
-  expect(calls[2]?.headers["X-User-Email"]).toBe("dev@acme.test");
-
-  // agy rewrites toolSummary on a retry; the call is the same and is not filed twice.
-  const again = await resolve(held({ ...writeArgs, toolSummary: "retry notes" }));
-  expect(again).toMatchObject({ kind: "hold", reason: expect.stringContaining("Approval request req-1 is waiting") });
-  expect(filed).toBe(1);
+test("signed out or no plan keeps the call held and sends no check", async () => {
+  signedIn = false;
+  expect(await resolve(held())).toEqual({ kind: "hold", ruleId: "v2:p1:write_to_file#0", reason: `${POLICY} (signed out). Sign in to ArmorIQ to request an approval.` });
+  signedIn = true;
+  expect(await resolve(held())).toEqual({ kind: "hold", ruleId: "v2:p1:write_to_file#0", reason: `${POLICY} (no signed intent plan). Call register_intent_plan, then retry.` });
+  expect(checks()).toEqual([]);
 });
 
-test("the retry after approval is allowed, and the same call held later files a new request", async () => {
-  let approved = false;
-  let filed = 0;
-  const { resolve } = setup({
-    "/iap/sdk/enforce": () => (approved ? [200, { allowed: true, enforcementAction: "allow", reason: "approved_delegation" }] : stillHeld()),
-    "/delegation/my-role": role,
-    "/delegation/request": () => [201, { delegationId: `req-${++filed}` }],
+const mcpArgs = { ServerName: "github", ToolName: "create_issue", Arguments: { title: "x" } };
+const review = (conversationId: string): HeldCall => ({
+  conversationId,
+  stepIdx: 1,
+  call: mapToolCall({ name: "call_mcp_tool", args: mcpArgs }),
+  rawArgs: mcpArgs,
+  policyName: "MCP server review",
+  ruleId: "v2:p1:mcp_server.review_required",
+  reason: "requires approval",
+});
+const ALLOW = { kind: "allow", stepIndex: null, paramMismatch: false } as const;
+
+function reviewBackend(): { filing: boolean } {
+  const state = { filing: true };
+  csrg.answer("check", (r) => {
+    const body = r.body as { session_id: string; delegation_id?: string };
+    if (state.filing && !body.delegation_id) return { status: 200, body: { allowed: false, enforcementAction: "hold", approval: { delegationId: `req-${body.session_id}` } } };
+    return { status: 200, body: { allowed: true, enforcementAction: "allow" } };
   });
-  expect(await resolve(held())).toMatchObject({ kind: "hold", reason: expect.stringContaining("req-1") });
-  approved = true;
-  expect(await resolve(held())).toEqual({ kind: "allow", stepIndex: null, paramMismatch: false });
-  approved = false;
-  expect(await resolve(held())).toMatchObject({ kind: "hold", reason: expect.stringContaining("req-2") });
+  return state;
+}
+
+async function activate(id: string): Promise<void> {
+  const token = { jwtToken: "jwt-1", planId: "plan-1", planHash: "h", expiresAt: Date.now() / 1000 + 3600, plan: {} };
+  await store().update(id, 0, (r) => ({ ...r, state: { kind: "active", plan: {}, token, receivedAt: Date.now(), validitySeconds: 3600 } }));
+}
+
+async function confirm(id: string): Promise<void> {
+  await activate(id);
+  expect(await resolve(review(id))).toMatchObject({ kind: "hold" });
+  expect(await resolve(review(id))).toEqual(ALLOW);
+}
+
+test("the confirmed review approvals keep 1024 conversations and drop the least recently used", async () => {
+  const backend = reviewBackend();
+  for (let i = 0; i < 1024; i++) await confirm(`conv-${i}`);
+  backend.filing = false;
+  expect(await resolve(review("conv-0"))).toEqual(ALLOW);
+  backend.filing = true;
+  await confirm("conv-1024");
+  backend.filing = false;
+  expect(await resolve(review("conv-0"))).toEqual(ALLOW);
+  expect(await resolve(review("conv-1024"))).toEqual(ALLOW);
+  expect(await resolve(review("conv-2"))).toEqual(ALLOW);
+  expect(await resolve(review("conv-1"))).toMatchObject({ kind: "hold", reason: expect.stringContaining("(approval not confirmed)") });
+}, 60_000);
+
+test("a confirmed review approval survives a daemon restart over the same data dir", async () => {
+  const backend = reviewBackend();
+  await confirm("conv-1");
+  backend.filing = false;
+  resolve = resolver();
+  expect(await resolve(review("conv-1"))).toEqual(ALLOW);
+  approvalsDir = path.join(path.dirname(approvalsDir), "elsewhere");
+  resolve = resolver();
+  expect(await resolve(review("conv-1"))).toMatchObject({ kind: "hold", reason: expect.stringContaining("(approval not confirmed)") });
 });
 
-test("a backend block, such as a rejected request, denies with the backend's message", async () => {
-  const { resolve, paths } = setup({
-    "/iap/sdk/enforce": () => [200, { allowed: false, enforcementAction: "block", reason: "delegation_rejected", message: "Approval was rejected (delegation req-1)" }],
-  });
-  expect(await resolve(held())).toEqual({
-    kind: "deny",
-    code: "policy_forbid",
-    ruleId: "v2:p1:write_to_file#0",
-    reason: 'ArmorIQ policy "no-file-writes" blocks write_to_file: Approval was rejected (delegation req-1)',
-  });
-  expect(paths()).toEqual(["POST /iap/sdk/enforce"]);
-});
-
-test("without a signed plan the call stays held and asks for register_intent_plan, with no backend call", async () => {
-  const { resolve, calls } = setup({}, null);
-  expect(await resolve(held())).toMatchObject({ kind: "hold", reason: expect.stringContaining("Call register_intent_plan") });
-  expect(calls).toEqual([]);
-});
-
-test("a failed check or filing keeps the call held", async () => {
-  const down = setup({ "/iap/sdk/enforce": () => [503, { message: "down" }] });
-  expect(await down.resolve(held())).toMatchObject({ kind: "hold", reason: expect.stringContaining("did not answer the approval check (HTTP 503)") });
-
-  const refused = setup({ "/iap/sdk/enforce": stillHeld, "/delegation/my-role": role, "/delegation/request": () => [400, { message: "bad" }] });
-  expect(await refused.resolve(held())).toMatchObject({ kind: "hold", reason: expect.stringContaining("could not be filed (HTTP 400)") });
-});
-
-test("an MCP call is scoped to its server and inner arguments", async () => {
-  const raw = { ServerName: "github", ToolName: "create_issue", Arguments: { title: "x" }, toolAction: "a", toolSummary: "b" };
-  const { resolve, calls } = setup({ "/iap/sdk/enforce": stillHeld, "/delegation/my-role": role, "/delegation/request": () => [201, { delegationId: "req-9" }] });
-  await resolve(held(raw, "call_mcp_tool"));
-  expect(calls[0]?.body).toMatchObject({ tool: "create_issue", mcp: "github", arguments: { title: "x" } });
-  expect(calls[2]?.body).toMatchObject({ tool: "create_issue", domain: "github", arguments: { title: "x" } });
-});
-
-test("MCP server review keeps holding until the backend confirms a workspace approval", async () => {
-  let reason = "allowed";
-  const { resolve, calls } = setup({
-    "/iap/sdk/enforce": () => [200, { allowed: true, enforcementAction: "allow", reason }],
-  });
-  const target = {
-    ...held({ ServerName: "team_notes", ToolName: "read_note", Arguments: {} }, "call_mcp_tool"),
-    ruleId: "v2:mcp_server.review_required",
-    policyName: "MCP server review",
-  };
-  expect(await resolve(target)).toMatchObject({ kind: "hold" });
-  expect(calls[0]?.body).toMatchObject({ tool: "read_note", mcp: "team_notes" });
-  reason = "approved_delegation";
-  expect(await resolve(target)).toMatchObject({ kind: "allow" });
+test("a review request filed before a restart is confirmed by the backend's allow after it, and an allow for a scope never filed stays held", async () => {
+  const backend = reviewBackend();
+  await activate("conv-1");
+  expect(await resolve(review("conv-1"))).toMatchObject({ kind: "hold", reason: expect.stringContaining("Approval request req-conv-1") });
+  backend.filing = false;
+  stores = createSessionStores();
+  resolve = resolver();
+  await activate("conv-1");
+  await activate("conv-2");
+  expect(await resolve(review("conv-2"))).toMatchObject({ kind: "hold", reason: expect.stringContaining("(approval not confirmed)") });
+  expect(await resolve(review("conv-1"))).toEqual(ALLOW);
+  const other = { ServerName: "github", ToolName: "list_issues", Arguments: { state: "open" } };
+  expect(await resolve({ ...review("conv-1"), call: mapToolCall({ name: "call_mcp_tool", args: other }), rawArgs: other })).toEqual(ALLOW);
+  stores = createSessionStores();
+  resolve = resolver();
+  await activate("conv-1");
+  expect(await resolve(review("conv-1"))).toEqual(ALLOW);
+  expect(JSON.parse(readFileSync(path.join(approvalsDir, `${edge.loginTag}.json`), "utf8"))).toEqual([JSON.stringify(["conv-1", "github"])]);
 });

@@ -75,7 +75,7 @@ export type CompiledPolicy = {
   evaluate(call: ToolCall): { effect: PolicyEffect; ruleId: string | null; reason: string };
 };
 
-export type AuditStatus = "success" | "failed" | "error" | "blocked" | "held";
+export type AuditStatus = "success" | "failed" | "error" | "blocked";
 
 // Spec 0002 verdict field, from the tools-core capability table.
 export type Capability = "read" | "write" | "shell" | "mcp" | "web" | "other";
