@@ -6,7 +6,7 @@ export type McpServerStatus = "approved" | "denied" | "pending";
 
 export type McpVerdict = { kind: "approved" } | { kind: "denied" } | { kind: "unapproved"; firstSeen: boolean };
 
-export type SyncOutcome = { kind: "synced"; route: string; servers: number } | { kind: "skipped"; reason: string } | { kind: "failed"; reason: string };
+export type SyncOutcome = { kind: "synced"; servers: number } | { kind: "skipped"; reason: string } | { kind: "failed"; reason: string };
 
 export interface McpGate {
   // Memory only; safe on the hook path. The first sight of a server registers it in the background.
@@ -18,8 +18,11 @@ export interface McpGate {
   statuses(): ReadonlyMap<string, McpServerStatus>;
 }
 
+export type ServerListAnswer = { readonly status: number; readonly data: unknown };
+
 export type McpGateOptions = {
   readonly access: () => BackendAccess | null;
+  readonly listServers: () => Promise<ServerListAnswer> | null;
   readonly log: Log;
   // ArmorIQ's own server is always approved.
   readonly ownServer: string;
@@ -93,24 +96,25 @@ export function createMcpGate(options: McpGateOptions): McpGate {
     deny: (server) => set(server, "denied"),
     statuses: () => statuses,
     async sync() {
-      const access = options.access();
-      if (!access) return { kind: "skipped", reason: "not logged in" };
-      // /mcp/servers is what armorClaude calls, but conmap-auto guards it with a
-      // dashboard JWT; /mcp/my-servers is the API-key route for the same org list.
-      let route = "/mcp/servers";
-      let res = await backendRequest(access, { method: "GET", path: route, ...request });
-      if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 404)) {
-        route = "/mcp/my-servers";
-        res = await backendRequest(access, { method: "GET", path: route, ...request });
+      const pending = options.listServers();
+      if (!pending) return { kind: "skipped", reason: "not logged in" };
+      let res: ServerListAnswer;
+      try {
+        res = await pending;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        log.warn("MCP registry sync failed", { reason });
+        return { kind: "failed", reason };
       }
-      if (!res.ok) {
-        log.warn("MCP registry sync failed", { reason: res.reason });
-        return { kind: "failed", reason: res.reason };
+      if (res.status < 200 || res.status >= 300) {
+        const reason = `HTTP ${res.status}`;
+        log.warn("MCP registry sync failed", { reason });
+        return { kind: "failed", reason };
       }
       const servers = parseServerList(res.data);
       // A local deny is the user's own call; the org list never overrides it.
       for (const s of servers) if (statuses.get(s.name) !== "denied") set(s.name, s.status);
-      return { kind: "synced", route, servers: servers.length };
+      return { kind: "synced", servers: servers.length };
     },
   };
 }

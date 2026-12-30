@@ -35,6 +35,7 @@ import {
   type PolicyView,
 } from "@armorantigravity/intent";
 import type { HookPayload, HookResponse, Surface } from "@armorantigravity/protocol";
+import { ROUTES } from "@armoriq/sdk-dev/plugin";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
@@ -139,7 +140,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     },
   });
   const bundle = createPolicyBundle({ edge: currentEdge, dataDir: ctx.paths.dataDir, log, onOutcome: noteOutcome });
-  const mcpGate = createMcpGate({ access, log, ownServer: DEFAULT_OWN_MCP_SERVER });
+  const mcpGate = createMcpGate({ access, listServers: () => currentEdge()?.request(ROUTES.mcpServers, "background") ?? null, log, ownServer: DEFAULT_OWN_MCP_SERVER });
   const syncOrg = () => {
     void policy.refresh();
     void bundle.refresh();

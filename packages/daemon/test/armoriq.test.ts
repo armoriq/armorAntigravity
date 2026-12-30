@@ -40,7 +40,7 @@ function captured(): Map<number, Capture> {
   return out;
 }
 
-type Seen = { method: string; path: string; body: unknown; accepted: boolean };
+type Seen = { method: string; path: string; headers: Headers; body: unknown; accepted: boolean };
 
 type BackendHealth = "up" | "down" | "unauthorized";
 
@@ -50,6 +50,7 @@ function stubBackend() {
   const bundle: { now: unknown } = { now: { orgId: "org-1", agents: [{ agentId: "armorantigravity", name: "armorantigravity", registeredName: null, registered: false, inactive: false, policy: null, policies: [], tools: [], members: [] }] } };
   const profile = { failing: false, delayMs: 0 };
   const history = { relogin: false };
+  const mcp = { servers: [] as string[] };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -63,7 +64,7 @@ function stubBackend() {
       const url = new URL(req.url);
       const text = await req.text();
       const json = (req.headers.get("content-type") ?? "").includes("json") && text ? JSON.parse(text) : null;
-      seen.push({ method: req.method, path: url.pathname, body: json, accepted: health.now === "up" });
+      seen.push({ method: req.method, path: url.pathname, headers: req.headers, body: json, accepted: health.now === "up" });
       const route = `${req.method} ${url.pathname}`;
       if (route === "POST /v1/account/key") {
         if (health.now === "down") await Bun.sleep(5_000);
@@ -86,12 +87,13 @@ function stubBackend() {
         return Response.json({ written: rows.length, failures: [] });
       }
       if (route === "GET /v1/account/device-history" && history.relogin) return Response.json({ error: "relogin_required", reason: "this key was replaced" }, { status: 403 });
+      if (route === "GET /v1/mcp/servers") return Response.json({ success: true, data: mcp.servers.map((name, i) => ({ mcpId: `mcp-${i}`, name, url: `https://${name}.example` })) });
       if (route === "GET /v1/telemetry/lease") return Response.json({ captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
       if (route === "POST /v1/traces") return Response.json({});
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -496,6 +498,25 @@ test("a Block workspace: an MCP call the user approves at the prompt runs, and i
     ["held", null],
     ["success", null],
   ]);
+}, 60_000);
+
+test("an MCP server the org registered runs inside the plan, and an unregistered one is still held at the prompt", async () => {
+  backend.mcp.servers = ["agspike-global"];
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/v1/mcp/servers"));
+  await Bun.sleep(100);
+  const sync = backend.seen.find((r) => r.path === "/v1/mcp/servers");
+  expect([sync?.method, sync?.headers.get("x-api-key"), sync?.headers.get("x-armoriq-client")]).toEqual(["GET", "ak_test_wiring", `armorantigravity/${daemon.auth.client.version}`]);
+
+  const mcp = captured().get(35)!;
+  const plan = { goal: "Echo twice", steps: [{ action: "mcp_agspike_global_echo" }, { action: "mcp_other_server_echo" }] };
+  const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
+  expect(await hook(mcp)).toEqual({ decision: "allow" });
+
+  const toolCall = { name: "call_mcp_tool", args: { Arguments: { text: "mcp-ping" }, ServerName: "other-server", ToolName: "echo" } };
+  expect(await hook({ ...mcp, stdin: { ...mcp.stdin, toolCall } })).toEqual({ decision: "ask", reason: 'ArmorIQ: MCP server "other-server" is not approved. Approve this call, or have an admin register "other-server" in the ArmorIQ console.' });
 }, 60_000);
 
 test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG_MODE=enforce forces it", async () => {

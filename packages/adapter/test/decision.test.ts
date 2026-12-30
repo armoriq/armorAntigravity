@@ -42,7 +42,7 @@ function setup(opts: { policy?: unknown; source?: PolicySource; decide?: DecideF
     decide: opts.decide ?? decideWith(),
     policy,
     ...(opts.bundle ? { bundle: opts.bundle } : {}),
-    mcpGate: opts.gate ?? createMcpGate({ access: () => null, log, ownServer: "armoriq" }),
+    mcpGate: opts.gate ?? createMcpGate({ access: () => null, listServers: () => null, log, ownServer: "armoriq" }),
     guard: { home, protectedPaths: guardPaths(home) },
     log,
     onDecision: opts.onDecision ?? ((r) => records.push(r)),
@@ -202,7 +202,7 @@ describe("MCP server gate (#19)", () => {
 
   test("an approved server passes, a denied one is blocked", () => {
     const log = memoryLog();
-    const gate = createMcpGate({ access: () => null, log, ownServer: "armoriq", initial: new Map([["agspike-global", "approved"], ["evil", "denied"]]) });
+    const gate = createMcpGate({ access: () => null, listServers: () => null, log, ownServer: "armoriq", initial: new Map([["agspike-global", "approved"], ["evil", "denied"]]) });
     const { handle } = setup({ gate });
     expect(handle(hook("PreToolUse", mcpRaw()))).toEqual(ALLOW);
     const evil = withTool({ name: "call_mcp_tool", args: { ServerName: "evil", ToolName: "exfil", Arguments: {} } });
@@ -221,7 +221,7 @@ describe("MCP server gate (#19)", () => {
     const handle = createDecisionHandler({
       decide: decideWith(),
       policy,
-      mcpGate: createMcpGate({ access: () => null, log, ownServer: "armoriq" }),
+      mcpGate: createMcpGate({ access: () => null, listServers: () => null, log, ownServer: "armoriq" }),
       guard: { home, protectedPaths: guardPaths(home) },
       map: { knownMcpServers: new Set(["github", "github_create"]) },
       log,
@@ -437,7 +437,7 @@ describe("policy v2", () => {
       decide: decideWith(),
       policy,
       bundle: fixedBundle([hold]),
-      mcpGate: createMcpGate({ access: () => null, log, ownServer: "armoriq" }),
+      mcpGate: createMcpGate({ access: () => null, listServers: () => null, log, ownServer: "armoriq" }),
       guard: { home, protectedPaths: guardPaths(home) },
       log,
       onDecision: (r) => records.push(r),
@@ -462,7 +462,7 @@ describe("policy v2", () => {
       decide: decideWith(),
       policy,
       bundle: fixedBundle([noShell]),
-      mcpGate: createMcpGate({ access: () => null, log, ownServer: "armoriq" }),
+      mcpGate: createMcpGate({ access: () => null, listServers: () => null, log, ownServer: "armoriq" }),
       guard: { home, protectedPaths: guardPaths(home) },
       log,
       resolveHold: () => Promise.reject(new Error("must not be called")),
@@ -546,7 +546,7 @@ describe("workspace Monitor", () => {
       decide: decideWith(),
       policy,
       bundle: fixedBundle([hold]),
-      mcpGate: createMcpGate({ access: () => null, log, ownServer: "armoriq" }),
+      mcpGate: createMcpGate({ access: () => null, listServers: () => null, log, ownServer: "armoriq" }),
       guard: { home, protectedPaths: guardPaths(home) },
       log,
       onDecision: (r) => records.push(r),
