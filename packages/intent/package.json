@@ -12,6 +12,7 @@
     "@armoriq/sdk-dev": "1.3.0"
   },
   "devDependencies": {
+    "@armorantigravity/core": "workspace:*",
     "@types/bun": "^1.4.3",
     "typescript": "^5.9.3"
   }

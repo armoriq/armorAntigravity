@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { getMember, isEmptyObjectAt, JsoncError, parseJsonc, removeMember, setMember } from "../src/jsonc.ts";
+import { getMember, isEmptyObjectAt, JsoncError, parseJsonc, removeMember, setMember } from "@armorantigravity/protocol/jsonc";
 
 const USER_MCP = `// my servers
 {

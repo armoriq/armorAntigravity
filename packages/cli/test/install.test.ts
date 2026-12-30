@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { BINARIES, DEFAULT_BACKENDS, hooksValue, install, layout, mcpValue, PAYLOAD, stopDaemon, uninstall, WRAPPERS, type Deps } from "../src/install.ts";
-import { parseJsonc } from "../src/jsonc.ts";
+import { parseJsonc } from "@armorantigravity/protocol/jsonc";
 import type { Run } from "../src/service.ts";
 
 const LABEL = "ai.armoriq.armorantigravity.agd.test";

@@ -176,7 +176,7 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   expect(await hook(writeFile)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_plan_missing]") });
 
   // agy proxies the armoriq MCP server's tools through call_mcp_tool, as in the captured echo call.
-  const plan = { goal: "Print a greeting", steps: [{ action: "run_command", description: "echo a greeting" }] };
+  const plan = { goal: "Print a greeting", steps: [{ tool: "run_command", description: "echo a greeting", arguments: { CommandLine: "echo hi" } }] };
   const mcpArgs = mcpCall.stdin.toolCall;
   if (typeof mcpArgs !== "object" || mcpArgs === null || !("args" in mcpArgs) || typeof mcpArgs.args !== "object" || mcpArgs.args === null) throw new Error("capture has no MCP args");
   const register = { ...mcpCall, stdin: { ...mcpCall.stdin, toolCall: { name: "call_mcp_tool", args: { ...mcpArgs.args, ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
@@ -190,7 +190,10 @@ test("captured agy hooks get policy, plan and drift decisions, and every decisio
   expect(await hook(at(7))).toBeNull();
   expect(await hook(at(53))).toBeNull();
 
-  expect(backend.seen.filter((r) => r.path === "/iap/sdk/token")).toHaveLength(1);
+  const mints = backend.seen.filter((r) => r.path === "/iap/sdk/token");
+  expect(mints).toHaveLength(1);
+  const free = { free: null };
+  expect(JSON.stringify(mints[0]?.body)).toContain(JSON.stringify({ inputs: { CommandLine: free, Cwd: free, IsDaemon: free, RunPersistent: free, WaitMsBeforeAsync: free } }));
   await daemon.stop();
   daemon = null;
 
@@ -255,7 +258,7 @@ test("native hook applies a v2 folder rule to direct reads and shell operands", 
   const shell = captures.get(3);
   const mcp = captures.get(35);
   if (!shell || !mcp) throw new Error("missing hook capture");
-  const plan = { goal: "Read a public fixture", steps: [{ action: "run_command", description: "read public fixture" }] };
+  const plan = { goal: "Read a public fixture", steps: [{ tool: "run_command", description: "read public fixture", arguments: {} }] };
   const toolCall = { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } };
   expect(await hook({ ...mcp, stdin: { ...mcp.stdin, toolCall } })).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toMatchObject({ text: expect.stringMatching(/^Intent registered/) });
@@ -292,7 +295,7 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
   expect(await hook(agy14("read_file"))).toEqual({ decision: "allow" });
   expect(await hook(agy14("write_file"))).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_plan_missing]") });
 
-  const plan = { goal: "Edit notes", steps: [{ action: "read_file" }, { action: "write_file" }, { action: "edit_file" }] };
+  const plan = { goal: "Edit notes", steps: [{ tool: "read_file", arguments: {} }, { tool: "write_file", arguments: {} }, { tool: "edit_file", arguments: {} }] };
   const conversation = agy14("read_file").stdin;
   const register: Capture = { event: "PreToolUse", stdin: { ...conversation, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
@@ -483,7 +486,7 @@ test("a Block workspace: an MCP call the user approves at the prompt runs, and i
   const r3 = captured();
   const mcp = r3.get(35)!;
   const mcpResult = r3.get(37)!;
-  const plan = { goal: "Echo", steps: [{ action: "mcp_agspike_global_echo" }] };
+  const plan = { goal: "Echo", steps: [{ mcp: "agspike-global", tool: "echo", arguments: { text: "mcp-ping" } }] };
   const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
@@ -510,7 +513,7 @@ test("an MCP server the org registered runs inside the plan, and an unregistered
   expect([sync?.method, sync?.headers.get("x-api-key"), sync?.headers.get("x-armoriq-client")]).toEqual(["GET", "ak_test_wiring", `armorantigravity/${daemon.auth.client.version}`]);
 
   const mcp = captured().get(35)!;
-  const plan = { goal: "Echo twice", steps: [{ action: "mcp_agspike_global_echo" }, { action: "mcp_other_server_echo" }] };
+  const plan = { goal: "Echo twice", steps: [{ tool: "mcp_agspike_global_echo", arguments: { text: "mcp-ping" } }, { mcp: "other-server", tool: "echo", arguments: { text: "mcp-ping" } }] };
   const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
@@ -525,12 +528,81 @@ test("a plan check that did not validate still denies its denied tools through a
   daemon = await signedInDaemon();
   const r3 = captured();
   const mcp = r3.get(35)!;
-  const plan = { goal: "Build and write", steps: [{ action: "run_command" }, { action: "write_to_file" }] };
+  const plan = { goal: "Build and write", steps: [{ tool: "run_command", arguments: {} }, { tool: "write_to_file", arguments: {} }] };
   const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 2 steps\. Token valid until .*\. Denied by policy: Bash, run_command\.$/) });
   expect(await hook(r3.get(3)!)).toEqual({ decision: "deny", reason: "ArmorIQ blocked this call [backend_denied_tool]: ArmorIQ denied run_command for this plan" });
   expect(await hook(r3.get(11)!)).toEqual({ decision: "allow" });
+}, 60_000);
+
+test("a plan with an open file path is refused through mcp_outcome without a mint, and a replace step covers multi_replace through agd-hook", async () => {
+  daemon = await signedInDaemon();
+  const r3 = captured();
+  const mcp = r3.get(35)!;
+  const registerOf = (plan: unknown, stepIdx: number): Capture => ({ event: "PreToolUse", stdin: { ...mcp.stdin, stepIdx, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } });
+
+  const open = { goal: "Read a file", steps: [{ mcp: "agspike-global", tool: "read", arguments: { path: { free: null } } }] };
+  expect(await hook(registerOf(open, 40))).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", open)).toEqual({ v: 1, id: "mcp-1", text: 'Plan rejected: Step 1 (read): "path" is a file path and must be its exact value.' });
+  expect(backend.seen.filter((r) => r.path === "/iap/sdk/token")).toHaveLength(0);
+
+  const edit = { goal: "Edit notes", steps: [{ tool: "replace_file_content", arguments: { TargetFile: "/Users/dev/src/ws/notes.txt" } }] };
+  expect(await hook(registerOf(edit, 41))).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", edit)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 1 steps\./) });
+  expect(backend.seen.filter((r) => r.path === "/iap/sdk/token")).toHaveLength(1);
+
+  const write = r3.get(11)!;
+  const multi = (name: string): Capture => ({ event: "PreToolUse", stdin: { ...write.stdin, toolCall: { name, args: { TargetFile: "/Users/dev/src/ws/notes.txt", ReplacementChunks: [{ TargetContent: "spike", ReplacementContent: "SPIKE" }] } } } });
+  expect(await hook(multi("multi_replace_file_content"))).toEqual({ decision: "allow" });
+  expect(await hook(multi("write_to_file"))).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_drift]") });
+}, 60_000);
+
+test("a backend-denied edit tool also denies the folded multi_replace call through agd-hook", async () => {
+  backend.planCheck.now = { validated: false, reason: "agent_unresolved", allowed_tools: [], denied_tools: ["replace_file_content"], held_tools: [] };
+  daemon = await signedInDaemon();
+  const r3 = captured();
+  const mcp = r3.get(35)!;
+  const plan = { goal: "Edit notes", steps: [{ tool: "edit", arguments: { TargetFile: "/Users/dev/src/ws/notes.txt" } }] };
+  const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/Denied by policy: replace_file_content\.$/) });
+  const write = r3.get(11)!;
+  const edit = (name: string): Capture => ({ event: "PreToolUse", stdin: { ...write.stdin, toolCall: { name, args: { TargetFile: "/Users/dev/src/ws/notes.txt", ReplacementChunks: [] } } } });
+  expect(await hook(edit("replace_file_content"))).toEqual({ decision: "deny", reason: "ArmorIQ blocked this call [backend_denied_tool]: ArmorIQ denied replace_file_content for this plan" });
+  expect(await hook(edit("multi_replace_file_content"))).toEqual({ decision: "deny", reason: "ArmorIQ blocked this call [backend_denied_tool]: ArmorIQ denied multi_replace_file_content for this plan" });
+}, 60_000);
+
+test("a folded MCP name whose server is only in mcp_config.json registers through mcp_outcome", async () => {
+  const configFile = path.join(sandbox.home, ".gemini", "config", "mcp_config.json");
+  mkdirSync(path.dirname(configFile), { recursive: true });
+  writeFileSync(configFile, JSON.stringify({ mcpServers: { myserver: { command: "myserver" } } }));
+  try {
+    daemon = await signedInDaemon();
+    const mcp = captured().get(35)!;
+    const plan = { goal: "Do x", steps: [{ tool: "mcp_myserver_do_x", arguments: {} }] };
+    const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+    expect(await hook(register)).toEqual({ decision: "allow" });
+    expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 1 steps\./) });
+  } finally {
+    rmSync(configFile, { force: true });
+  }
+}, 60_000);
+
+test("an mcp_config.json with comments and a trailing comma still names its servers for a folded plan step", async () => {
+  const configFile = path.join(sandbox.home, ".gemini", "config", "mcp_config.json");
+  mkdirSync(path.dirname(configFile), { recursive: true });
+  writeFileSync(configFile, '{\n  // local servers\n  "mcpServers": {\n    /* stdio */\n    "myserver": { "command": "myserver", },\n  },\n}\n');
+  try {
+    daemon = await signedInDaemon();
+    const mcp = captured().get(35)!;
+    const plan = { goal: "Do x", steps: [{ tool: "mcp_myserver_do_x", arguments: {} }] };
+    const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+    expect(await hook(register)).toEqual({ decision: "allow" });
+    expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 1 steps\./) });
+  } finally {
+    rmSync(configFile, { force: true });
+  }
 }, 60_000);
 
 test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG_MODE=enforce forces it", async () => {

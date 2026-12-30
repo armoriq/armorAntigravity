@@ -1,4 +1,5 @@
 import type { Surface } from "@armorantigravity/protocol";
+import type { BuiltPlan } from "@armoriq/sdk-dev/plugin";
 
 export type Mode = "enforce" | "monitor";
 
@@ -24,6 +25,7 @@ export interface Plan {
   readonly hash: string;
   readonly goal: string;
   readonly steps: readonly PlanStep[];
+  readonly stated: BuiltPlan;
   readonly revision: number;
   readonly registeredInMessage: string;
 }

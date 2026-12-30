@@ -81,7 +81,7 @@ describe("intent MCP server over stdio", () => {
   });
 
   test("returns the outcome the PreToolUse hook produced, though the hook's args carried Antigravity's extra keys", async () => {
-    const plan = { goal: "run tests", steps: [{ action: "run_command" }] };
+    const plan = { goal: "run tests", steps: [{ tool: "run_command", arguments: { CommandLine: "bun test" } }] };
     const hook: HookPayload = {
       event: "PreToolUse",
       conversationId: "conv-mcp",

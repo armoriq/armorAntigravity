@@ -1,15 +1,25 @@
 import { describe, expect, test } from "bun:test";
 import { toSdkPlan } from "../src/backend.ts";
+import { parsePlan } from "../src/stated.ts";
 import { compileMintPolicy } from "../src/mint-policy.ts";
 
 describe("mint payload pieces", () => {
-  test("plan steps carry mcp antigravity and the registered source", () => {
-    expect(
-      toSdkPlan({ hash: "abc", goal: "g", revision: 1, registeredInMessage: "turn-1", steps: [{ action: "Bash", tool: "run_command", params: { CommandLine: "ls" } }] }),
-    ).toEqual({
+  test("plan steps carry mcp antigravity, the stated arguments as inputs, and the registered source", () => {
+    const parsed = parsePlan({ goal: "g", steps: [{ action: "Bash", arguments: { CommandLine: "ls" } }] }, 1, "turn-1");
+    if (!parsed.ok) throw new Error(parsed.error);
+    const free = { free: null };
+    expect(toSdkPlan(parsed.plan)).toEqual({
       goal: "g",
-      steps: [{ action: "run_command", tool: "run_command", mcp: "antigravity", description: "Bash", metadata: { inputs: { CommandLine: "ls" } } }],
-      metadata: { goal: "g", source: "antigravity-registered", plan_hash: "abc" },
+      steps: [
+        {
+          action: "run_command",
+          tool: "run_command",
+          mcp: "antigravity",
+          description: "Bash",
+          metadata: { inputs: { CommandLine: free, Cwd: free, IsDaemon: free, RunPersistent: free, WaitMsBeforeAsync: free } },
+        },
+      ],
+      metadata: { goal: "g", source: "antigravity-registered", plan_hash: parsed.plan.hash },
     });
   });
 

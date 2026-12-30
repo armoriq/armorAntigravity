@@ -150,6 +150,15 @@ export const BUILTIN_MCP_SERVERS: readonly string[] = ["chrome-devtools"];
 
 export type McpResolution = { target: McpTarget; args: Args } | null;
 
+function parsedObject(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 // Both shapes the spike captured from agy: `call_mcp_tool` with ServerName,
 // ToolName and Arguments for servers from mcp_config.json and plugins, and one
 // name per tool (`mcp_chrome_devtools_list_pages`) for Antigravity's built-in
@@ -161,7 +170,7 @@ export function resolveMcpCall(name: string, rawArgs: unknown, knownServers: Rea
     const server = firstString(args, SERVER_KEYS);
     const tool = firstString(args, TOOL_KEYS);
     if (!server || !tool) return null;
-    const inner = ARGUMENT_KEYS.map((k) => args[k]).find(isRecord);
+    const inner = ARGUMENT_KEYS.map((k) => parsedObject(args[k])).find(isRecord);
     return { target: { server, tool }, args: inner ?? {} };
   }
   const paren = /^mcp\(([^/()]+)\/([^/()]+)\)$/i.exec(name);
