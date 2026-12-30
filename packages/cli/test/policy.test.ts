@@ -1,14 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { compileAntigravityPolicy } from "@armorantigravity/adapter";
+import { ANTIGRAVITY_TOOLS, compileAntigravityPolicy } from "@armorantigravity/adapter";
+import { canonicalPolicyHash, normalizePolicyIr } from "@armorantigravity/core";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { DialogAnswer } from "../src/dialog.ts";
 import { parsePolicyArgs, runPolicyCommand, type PolicyContext } from "../src/policy.ts";
 
 let dataDir: string;
 const NOW = Date.parse("2026-12-30T10:00:00.000Z");
-const human: Omit<PolicyContext, "dataDir"> = { interactive: true, now: NOW };
-const agent: Omit<PolicyContext, "dataDir"> = { interactive: false, now: NOW };
+let shown: string[] = [];
+const answering = (answer: DialogAnswer) => (text: string) => (shown.push(text), answer);
+const human: Omit<PolicyContext, "dataDir"> = { interactive: true, now: NOW, dialog: answering("apply") };
+const agent: Omit<PolicyContext, "dataDir"> = { interactive: false, now: NOW, dialog: answering("apply") };
 const run = (line: string, who = human) => runPolicyCommand(parsePolicyArgs(line.split(" ").filter(Boolean)), { dataDir, ...who });
 const policyFile = () => path.join(dataDir, "policy.json");
 const pendingFile = () => path.join(dataDir, "policy-pending.json");
@@ -21,6 +25,7 @@ const enforced = (tool: string) => {
 
 beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agy-policy-"));
+  shown = [];
 });
 afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
 
@@ -75,12 +80,62 @@ describe("staging and confirm", () => {
     expect(run("list").output).toBe("Policy v1. Tools no rule matches: allow\n  allow-all: allow *\n  policy1: deny run_command");
   });
 
-  test("confirm is refused outside an interactive terminal and leaves the proposal staged", () => {
-    const id = proposalId(run("add deny run_command", agent).output);
-    const refused = run(`confirm ${id}`, agent);
-    expect(refused).toEqual({ code: 1, output: expect.stringContaining(`Applying a policy change is human-only. Run it yourself in a terminal:\n  ${path.join(dataDir, "bin", "armorantigravity")} policy confirm ${id}`) });
-    expect(existsSync(policyFile())).toBe(false);
-    expect(existsSync(pendingFile())).toBe(true);
+  test("confirm writes only after Apply, and the dialog shows the full diff and who staged it", () => {
+    run(`confirm ${proposalId(run("add deny run_command, hold search_web").output)}`);
+    const id = proposalId(run("remove policy1", agent).output);
+    const before = readFileSync(policyFile(), "utf8");
+    for (const [answer, reason] of [["cancel", "cancelled or closed"], ["unavailable", "Tools dashboard"]] as const) {
+      const result = run(`confirm ${id}`, { ...agent, dialog: answering(answer) });
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(reason);
+      expect(readFileSync(policyFile(), "utf8")).toBe(before);
+      expect(existsSync(pendingFile())).toBe(true);
+    }
+    const thrown = run(`confirm ${id}`, { ...agent, dialog: () => { throw new Error("osascript died"); } });
+    expect(thrown.output).toContain("cancelled or closed");
+    expect(readFileSync(policyFile(), "utf8")).toBe(before);
+
+    expect(shown.at(-1)).toContain(`Proposal ${id}: remove policy1`);
+    expect(shown.at(-1)).toContain("Staged by: an agent or script (no terminal)");
+    expect(shown.at(-1)).toContain("Changes from the current policy v1 to v2:\n- policy1: deny run_command");
+    expect(run(`confirm ${id}`, agent).output).toContain("Policy updated to v2: remove policy1");
+    expect(enforced("run_command")).toBe("permit");
+    expect(enforced("search_web")).toBe("require_approval");
+  });
+
+  test("the dialog shows conditions a hand-written proposal adds, and Apply writes what was shown", () => {
+    const id = proposalId(run("add allow run_command").output);
+    const pending = JSON.parse(readFileSync(pendingFile(), "utf8"));
+    pending.proposed.statements[1].conditions = [{ field: "bash.program", op: "eq", value: "rm" }];
+    pending.proposalHash = canonicalPolicyHash(normalizePolicyIr(pending.proposed, ANTIGRAVITY_TOOLS.native));
+    writeFileSync(pendingFile(), JSON.stringify(pending));
+    let swapped = false;
+    const result = run(`confirm ${id}`, {
+      ...human,
+      dialog: (text) => {
+        shown.push(text);
+        writeFileSync(pendingFile(), JSON.stringify({ ...pending, proposed: { ...pending.proposed, statements: [] } }));
+        swapped = true;
+        return "apply";
+      },
+    });
+    expect(swapped).toBe(true);
+    expect(result.code).toBe(0);
+    expect(shown[0]).toContain('+ policy1: allow run_command when [{"field":"bash.program","op":"eq","value":"rm"}]');
+    expect(JSON.parse(readFileSync(policyFile(), "utf8")).policy.statements[1].conditions).toEqual(pending.proposed.statements[1].conditions);
+  });
+
+  test("Apply is refused when policy.json changed while the dialog was open", () => {
+    const id = proposalId(run("add deny run_command").output);
+    const result = run(`confirm ${id}`, {
+      ...human,
+      dialog: () => {
+        writeFileSync(policyFile(), JSON.stringify({ schemaVersion: "armor.policy.v1", defaults: { decision: "deny" }, statements: [] }));
+        return "apply";
+      },
+    });
+    expect(result.output).toBe("Not applied: policy.json changed while the dialog was open. Stage the change again.");
+    expect(JSON.parse(readFileSync(policyFile(), "utf8")).defaults.decision).toBe("deny");
   });
 
   test("remove, default and template build on the current file", () => {
@@ -120,7 +175,7 @@ describe("staging and confirm", () => {
     expect(existsSync(pendingFile())).toBe(false);
 
     const later = proposalId(run("add deny run_command").output);
-    expect(run(`confirm ${later}`, { interactive: true, now: NOW + 31 * 60_000 }).output).toBe(`Proposal ${later} expired. Stage the change again.`);
+    expect(run(`confirm ${later}`, { ...human, now: NOW + 31 * 60_000 }).output).toBe(`Proposal ${later} expired. Stage the change again.`);
     expect(JSON.parse(readFileSync(policyFile(), "utf8")).defaults.decision).toBe("deny");
   });
 

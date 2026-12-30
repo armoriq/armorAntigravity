@@ -73,9 +73,6 @@ export function strictestPolicy(org: CompiledPolicy, local: CompiledPolicy): Com
   };
 }
 
-// Local file layer ported from armorOpenCode src/state/policy-source.ts; the
-// backend layer from armorClaude syncActivePolicyFromBackend. A failed or
-// invalid pull keeps whatever was enforced before; it never loosens.
 export function createPolicySource(options: PolicySourceOptions): PolicySource {
   const { path, compile, log } = options;
 
