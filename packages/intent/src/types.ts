@@ -1,5 +1,7 @@
 import type { Surface } from "@armorantigravity/protocol";
+import type { IntentToken } from "@armoriq/sdk-dev";
 import type { BuiltPlan } from "@armoriq/sdk-dev/plugin";
+import type { SurfaceStore } from "./store.ts";
 
 export type Mode = "enforce" | "monitor";
 
@@ -46,6 +48,12 @@ export type Token =
       readonly code: "account_revoked" | "billing_blocked" | "plan_refused" | "plan_too_large";
       readonly detail?: string;
     };
+
+export interface IntentKeeper {
+  store(surface: Surface): SurfaceStore;
+  kick(): Promise<void>;
+  revoke(token: IntentToken, reason: string): Promise<void>;
+}
 
 export interface Login {
   readonly backend: string;
