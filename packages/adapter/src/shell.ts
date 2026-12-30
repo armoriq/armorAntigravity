@@ -18,6 +18,7 @@ export type ShellSegment = {
   readonly stdin: boolean;
   // True when its stdin is a pipe, a file or a heredoc: an interpreter here runs that as code.
   readonly input: boolean;
+  readonly wrapped: boolean;
   // Directory the segment runs in, tracked through `cd`; null when unknown.
   readonly cwd: string | null;
 };
@@ -55,7 +56,15 @@ const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
   ["builtin", {}],
   ["time", {}],
   ["unbuffer", {}],
+  ["script", { withValue: new Set(["-t", "-T", "-B", "-I", "-O", "-E", "-c", "--command", "--log-io", "--log-in", "--log-out", "--log-timing", "--echo", "--logging-format"]), positional: 1 }],
+  ["xcrun", { withValue: new Set(["-sdk", "--sdk", "--toolchain"]) }],
+  ["spawn", { withValue: new Set(["-open"]) }],
 ]);
+const COMMAND_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["script", new Set(["-c", "--command"])],
+  ["env", new Set(["-S", "--split-string"])],
+]);
+const FIND_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
 // Reserved words that can sit in front of a command without being it.
 const KEYWORDS = new Set(["!", "if", "then", "else", "elif", "while", "until", "do", "coproc"]);
@@ -318,18 +327,63 @@ function assignments(argv: readonly string[]): [string, string][] | null {
   return out.length > 0 ? out : null;
 }
 
-function unwrap(argv: readonly string[]): { argv: string[]; stdin: boolean } {
+function optionValue(word: string, next: string | undefined, names: ReadonlySet<string>): { value: string; used: number } | null {
+  for (const name of names) {
+    if (word === name) return next === undefined ? null : { value: next, used: 2 };
+    if (name.startsWith("--") && word.startsWith(`${name}=`)) return { value: word.slice(name.length + 1), used: 1 };
+    if (!name.startsWith("--") && word.startsWith(name) && !word.startsWith("--")) return { value: word.slice(name.length), used: 1 };
+  }
+  return null;
+}
+
+function unwrap(input: readonly string[]): { argv: string[]; stdin: boolean; wrapped: boolean; nested: string[] } {
+  const argv = [...input];
+  const nested: string[] = [];
   let i = 0;
   let stdin = false;
+  let wrapped = false;
   for (;;) {
     while (/^\w+=/.test(argv[i] ?? "") || KEYWORDS.has(argv[i] ?? "")) i++;
-    const spec = WRAPPERS.get(path.basename(argv[i] ?? ""));
-    if (!spec) return { argv: argv.slice(i), stdin };
+    const name = path.basename(argv[i] ?? "");
+    const spec = WRAPPERS.get(name);
+    if (!spec) return { argv: argv.slice(i), stdin, wrapped, nested };
     stdin ||= spec.stdin === true;
+    wrapped = true;
     i++;
-    for (let a = argv[i]; a?.startsWith("-"); a = argv[i]) i += spec.withValue?.has(a) ? 2 : 1;
+    const command = COMMAND_OPTIONS.get(name);
+    for (let a = argv[i]; a?.startsWith("-"); a = argv[i]) {
+      const found = command ? optionValue(a, argv[i + 1], command) : null;
+      if (found && name === "env") argv.splice(i, found.used, ...found.value.split(/\s+/).filter(Boolean));
+      else if (found) {
+        nested.push(found.value);
+        i += found.used;
+      } else i += spec.withValue?.has(a) ? 2 : 1;
+    }
     i += spec.positional ?? 0;
   }
+}
+
+function quoteWords(words: readonly string[]): string {
+  return words.map(quoteWord).join(" ");
+}
+
+// Commands a program runs from its own arguments: find actions, expect -c and socat addresses.
+function runsFromArgs(argv: readonly string[]): string[] {
+  const name = path.basename(argv[0] ?? "");
+  const args = argv.slice(1);
+  if (name === "find") {
+    const out: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      if (!FIND_ACTIONS.has(args[i] ?? "")) continue;
+      const end = args.findIndex((a, j) => j > i && (a === ";" || a === "+"));
+      out.push(quoteWords(args.slice(i + 1, end < 0 ? undefined : end)));
+      if (end > i) i = end;
+    }
+    return out;
+  }
+  if (name === "expect") return args.flatMap((a, i) => (a === "-c" && args[i + 1] !== undefined ? [args[i + 1] ?? ""] : []));
+  if (name === "socat") return args.flatMap((a) => /^(exec|system):/i.exec(a) ? [a.slice(a.indexOf(":") + 1).split(",")[0] ?? ""] : []);
+  return [];
 }
 
 // Bodies of `$(...)` and backticks inside one word, balanced for nesting.
@@ -413,7 +467,7 @@ function changeDir(args: readonly string[], base: string | null, home: string): 
   return /^[-+]/.test(dir) ? null : resolveDir(dir, base, home);
 }
 
-function parseAt(command: string, cwd: string | null, home: string, vars: Map<string, string>, depth: number): ShellParse {
+function parseAt(command: string, cwd: string | null, home: string, vars: Map<string, string>, depth: number, outer = false): ShellParse {
   if (depth > MAX_DEPTH) return { ok: false };
   const tokens = lex(command);
   if (!tokens) return { ok: false };
@@ -424,20 +478,25 @@ function parseAt(command: string, cwd: string | null, home: string, vars: Map<st
     const redirects = simple.redirects.map((w) => expandVars(w, vars));
     const assigned = assignments(raw);
     if (assigned) for (const [k, v] of assigned) vars.set(k, v);
-    const { argv, stdin } = unwrap(raw);
+    const { argv, stdin, wrapped, nested: launched } = unwrap(raw);
     const name = path.basename(argv[0] ?? "");
     if (name === "cd" || name === "pushd") base = changeDir(argv.slice(1), base, home);
     // popd returns to a directory this parser no longer knows.
     if (name === "popd") base = null;
-    segments.push({ argv, raw, redirects, stdin, input: simple.input, cwd: base });
+    segments.push({ argv, raw, redirects, stdin, input: simple.input, cwd: base, wrapped: outer || wrapped });
 
+    for (const inner of [...launched, ...runsFromArgs(argv)]) {
+      const parsed = parseAt(inner, base, home, vars, depth + 1, true);
+      if (!parsed.ok) return parsed;
+      segments.push(...parsed.segments);
+    }
     const nested: string[] = [];
     const script = shellScript(argv);
     if (script !== null) nested.push(script);
     if (name === "eval" && argv.length > 1) nested.push(argv.slice(1).join(" "));
     for (const word of [...raw, ...redirects]) nested.push(...substitutions(word));
     for (const inner of nested) {
-      const parsed = parseAt(inner, base, home, vars, depth + 1);
+      const parsed = parseAt(inner, base, home, vars, depth + 1, outer || wrapped);
       if (!parsed.ok) return parsed;
       segments.push(...parsed.segments);
     }

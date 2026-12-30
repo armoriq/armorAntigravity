@@ -282,6 +282,45 @@ describe("policy changes stay human-only", () => {
   });
 
   test.each([
+    ["pty wrapper", `script -q /dev/null ${S} policy confirm`],
+    ["pty wrapper with a command option", `script -q -c "${S} policy confirm" /dev/null`],
+    ["spawned program", `expect -c "spawn ${S} policy confirm; interact"`],
+    ["socket relay", `socat - EXEC:'${S} policy confirm',pty`],
+    ["split env string", `env -S "${S} policy confirm"`],
+    ["unbuffered", `unbuffer ${S} policy cancel pol_1`],
+    ["no hangup", `nohup ${S} policy add deny run_command`],
+    ["time limit", `timeout 5 ${S} policy confirm`],
+    ["tool runner", `xcrun ${S} policy confirm`],
+    ["find action", `find ~/.gemini/config/armoriq -name armorantigravity -exec {} policy confirm \\;`],
+    ["find action placeholder", "find ~/.gemini/config/armoriq -type f -exec {} policy confirm +"],
+    ["unlisted wrapper", `strace -f ${S} policy confirm`],
+    ["quoted name", `~/.gemini/config/armoriq/armor"anti"gravity policy confirm`],
+    ["escaped name", "~/.gemini/config/armoriq/armor\\antigravity policy confirm"],
+    ["name from a variable", "A=anti; ~/.gemini/config/armoriq/armor${A}gravity policy confirm"],
+    ["glob in the name", "~/.gemini/config/armoriq/armor?ntigravity policy confirm"],
+    ["glob in an ArmorIQ dir", "~/.gemini/config/armoriq/* policy confirm"],
+    ["unknown variable in an ArmorIQ dir", "~/.armoriq/$P/bin/x policy confirm"],
+    ["inline program", `perl -e 'system("armorantigravity", "policy", "confirm")'`],
+    ["inline program with a path", `python3 -c "import os; os.system('/opt/bin/armorantigravity policy confirm')"`],
+  ])("matches through wrapper options: %s", (_label, command) => {
+    expect(check(command)?.reason).toContain("may not apply an ArmorIQ policy change");
+  });
+
+  test.each([
+    `script -q /dev/null ${S} policy list`,
+    `nohup ${S} status`,
+    `ls -l ${S}`,
+    "echo armorantigravity is installed",
+    "ls ~/.armoriq/armorantigravity/",
+    "cat ~/.armoriq/armorantigravity/daemon.log",
+    "$EDITOR notes.txt",
+    "find . -name '*.ts' -exec grep -l foo {} +",
+    "script -q /dev/null git status",
+  ])("reads and unrelated wrappers stay allowed: %s", (command) => {
+    expect(check(command)).toBeNull();
+  });
+
+  test.each([
     "~/.gemini/config/armoriq/armorantigravity policy list",
     "~/.gemini/config/armoriq/armorantigravity policy template balanced",
     "~/.armoriq/armorantigravity/bin/armorantigravity status",

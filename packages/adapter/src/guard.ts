@@ -30,6 +30,8 @@ export function guardPaths(home: string): string[] {
 const SHIM = "armorantigravity";
 const SHIM_COMMANDS = new Set(["install", "uninstall", "login", "status", "policy", "mcp", "version", "--version", "help", "--help", "-h"]);
 const POLICY_VERBS = new Set(["list", "view", "add", "remove", "reset", "default", "template", "cancel", "help"]);
+const READ_ONLY = new Set(["", "status", "version", "--version", "help", "--help", "-h"]);
+const READ_ONLY_POLICY = new Set(["list", "view", "help"]);
 const COPIERS = new Set(["cp", "ln", "mv", "install", "rsync", "ditto", "dd", "cat", "tee", "scp", "tar", "zip", "cpio", "link"]);
 const DEFINERS = new Set(["alias", "function"]);
 const PLAIN_WORD = /^(\[{1,2}|[A-Za-z0-9_./~-]+)$/;
@@ -39,32 +41,99 @@ const isShimWord = (word: string): boolean => {
   return base === SHIM || (base === "cli.js" && word.toLowerCase().includes(SHIM));
 };
 
-function shimAt(argv: readonly string[]): number {
-  if (isShimWord(argv[0] ?? "")) return 0;
+const unknowable = (word: string): boolean => /[$`*?[]/.test(word) || hasBraceList(word) || word.includes("{}");
+
+function wordPattern(word: string): RegExp {
+  let out = "";
+  for (let i = 0; i < word.length; i++) {
+    const c = word[i] ?? "";
+    const sub = /^(\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z0-9_@*#?$!-]|`[^`]*`|\{[^}]*\})/.exec(word.slice(i));
+    if (sub) {
+      out += ".*";
+      i += sub[0].length - 1;
+    } else if (c === "*" || c === "$" || c === "`") out += ".*";
+    else if (c === "?") out += ".";
+    else if (c === "[") {
+      const close = word.indexOf("]", i + 2);
+      if (close < 0) out += "\\[";
+      else {
+        out += `[${word.slice(i + 1, close).replace(/^!/, "^").replace(/[\\\]]/g, "\\$&")}]`;
+        i = close;
+      }
+    } else out += c.replace(/[.+^${}()|\\/\]]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "i");
+}
+
+function maybeShim(word: string, home: string): boolean {
+  if (!unknowable(word)) return false;
+  const expanded = expandHome(word, home).toLowerCase();
+  const dirs = [path.join(home, ".armoriq"), path.join(home, ".gemini", "config", "armoriq")].map((d) => d.toLowerCase());
+  if (dirs.some((d) => expanded.startsWith(`${d}/`))) return true;
+  try {
+    const base = wordPattern(expanded.slice(expanded.lastIndexOf("/") + 1));
+    return base.test(SHIM) || (base.test("cli.js") && expanded.includes("armor"));
+  } catch {
+    return true;
+  }
+}
+
+function shimAt(argv: readonly string[], home: string): number {
+  if (isShimWord(argv[0] ?? "") || maybeShim(argv[0] ?? "", home)) return 0;
   if (!INTERPRETERS.has(path.basename(argv[0] ?? ""))) return -1;
   const script = argv.findIndex((w, i) => i > 0 && !w.startsWith("-"));
-  return script > 0 && isShimWord(argv[script] ?? "") ? script : -1;
+  return script > 0 && (isShimWord(argv[script] ?? "") || maybeShim(argv[script] ?? "", home)) ? script : -1;
+}
+
+const readOnly = (sub: string, verb: string): boolean => READ_ONLY.has(sub) || (sub === "policy" && READ_ONLY_POLICY.has(verb));
+
+function changesPolicy(rest: readonly string[], stdin: boolean): boolean {
+  const [sub = "", verb = ""] = rest.map((w) => w.toLowerCase());
+  if (sub === "") return stdin;
+  return unknowable(sub) || (SHIM_COMMANDS.has(sub) && !readOnly(sub, verb)) || (sub === "policy" && unknowable(verb));
+}
+
+function textRunsShim(text: string): boolean {
+  const flat = text.replace(/["'\\]/g, "").toLowerCase();
+  for (let i = flat.indexOf(SHIM); i >= 0; i = flat.indexOf(SHIM, i + 1)) {
+    const rest = flat.slice(i + SHIM.length).replace(/^[^\s,()[\]{};]*/, "");
+    if (changesPolicy(rest.split(/[\s,()[\]{};]+/).filter(Boolean), false)) return true;
+  }
+  return false;
+}
+
+function segmentRunsShim(seg: ShellSegment, home: string, mentioned: boolean): boolean {
+  const words = seg.argv;
+  if (words.length === 0) return false;
+  const program = path.basename(words[0] ?? "");
+  if (mentioned) {
+    if (DEFINERS.has(program)) return true;
+    if (program === "set" && words.slice(1).some((w) => !/^[-+][A-Za-z]+$/.test(w))) return true;
+    if (!PLAIN_WORD.test(words[0] ?? "")) return true;
+  }
+  if (COPIERS.has(program) && words.slice(1).some((w) => isShimWord(w) || maybeShim(w, home))) return true;
+  const at = shimAt(words, home);
+  if (at >= 0) {
+    if (seg.stdin) return true;
+    const [sub = "", verb = ""] = words.slice(at + 1).map((w) => w.toLowerCase());
+    if (seg.wrapped || !isShimWord(words[at] ?? "")) return !readOnly(sub, verb) || unknowable(sub) || unknowable(verb);
+    if (!SHIM_COMMANDS.has(sub)) return true;
+    if (sub === "policy" && !POLICY_VERBS.has(verb)) return true;
+  }
+  for (let i = 1; i < words.length; i++) {
+    if (i === at) continue;
+    const w = words[i] ?? "";
+    if ((isShimWord(w) || maybeShim(w, home)) && changesPolicy(words.slice(i + 1), seg.stdin)) return true;
+  }
+  return seg.raw.slice(1).some((w) => /[\s,(]/.test(w) && textRunsShim(w));
 }
 
 function runsPolicyConfirm(command: string, home: string): boolean {
-  const lower = command.toLowerCase();
-  if (!lower.includes(SHIM)) return false;
+  const flat = command.replace(/["'\\]/g, "").toLowerCase();
   const parsed = parseShell(command, { cwd: null, home });
-  if (!parsed.ok) return true;
-  return parsed.segments.some((seg) => {
-    if (seg.argv.length === 0) return false;
-    const program = path.basename(seg.argv[0] ?? "");
-    if (DEFINERS.has(program)) return true;
-    if (program === "set" && seg.argv.slice(1).some((w) => !/^[-+][A-Za-z]+$/.test(w))) return true;
-    if (!PLAIN_WORD.test(seg.argv[0] ?? "")) return true;
-    if (COPIERS.has(program) && seg.argv.slice(1).some(isShimWord)) return true;
-    const at = shimAt(seg.argv);
-    if (at < 0) return false;
-    if (seg.stdin) return true;
-    const [sub = "", verb = ""] = seg.argv.slice(at + 1).map((w) => w.toLowerCase());
-    if (!SHIM_COMMANDS.has(sub)) return true;
-    return sub === "policy" && !POLICY_VERBS.has(verb);
-  });
+  if (!parsed.ok) return flat.includes("armor");
+  const mentioned = flat.includes("armor") || flat.includes("antigravity") || parsed.segments.some((seg) => seg.raw.some((w) => maybeShim(w, home)));
+  return parsed.segments.some((seg) => segmentRunsShim(seg, home, mentioned));
 }
 
 // Operands written or created in place.
