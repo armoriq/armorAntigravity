@@ -290,10 +290,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       lines.push(`${tool}: ${v.effect}${v.ruleId ? ` (rule ${v.ruleId})` : ""}${v.reason ? `: ${v.reason}` : ""}`);
     }
     const t = registry.root(conv.key)?.token;
-    if (t?.status === "active") {
-      if (t.deniedTools.size) lines.push(`Denied by backend: ${[...t.deniedTools].join(", ")}`);
-      if (t.heldTools.size) lines.push(`Held for approval by backend: ${[...t.heldTools].join(", ")}`);
-    }
+    if (t?.status === "active" && t.deniedTools.size) lines.push(`Denied by backend: ${[...t.deniedTools].join(", ")}`);
     return lines.join("\n");
   }
 
@@ -375,6 +372,5 @@ function describeRegistered(plan: Plan, token: Token, isRevision: boolean): stri
   const active = token.status === "active" ? token : null;
   const expiry = active ? ` Token valid until ${new Date(active.expiresAt).toISOString()}.` : "";
   const denied = active?.deniedTools.size ? ` Denied by policy: ${[...active.deniedTools].join(", ")}.` : "";
-  const held = active?.heldTools.size ? ` Requires approval: ${[...active.heldTools].join(", ")}.` : "";
-  return `Intent ${isRevision ? `revised (revision ${plan.revision})` : "registered"}: ${plan.steps.length} steps.${expiry}${denied}${held}`;
+  return `Intent ${isRevision ? `revised (revision ${plan.revision})` : "registered"}: ${plan.steps.length} steps.${expiry}${denied}`;
 }

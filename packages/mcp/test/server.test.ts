@@ -12,7 +12,7 @@ import { NO_OUTCOME } from "../src/server.ts";
 const backend: IntentBackend = {
   mint: async () => ({
     ok: true,
-    value: { planId: "plan-1", token: { status: "active", jwt: "j", expiresAt: Date.UTC(2030, 0, 1), deniedTools: new Set(), heldTools: new Set() } },
+    value: { planId: "plan-1", token: { status: "active", jwt: "j", expiresAt: Date.UTC(2030, 0, 1), planId: "plan-1", deniedTools: new Set() } },
   }),
   reanchor: async () => ({ ok: true, value: { trustId: null } }),
   revoke: async () => ({ ok: true, value: undefined }),

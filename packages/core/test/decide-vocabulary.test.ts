@@ -19,7 +19,7 @@ const session = (over: Partial<Session> = {}): Session => ({
   parentId: null,
   mode: "enforce",
   plan,
-  token: { status: "active", jwt: "jwt", expiresAt: NOW + 60_000, deniedTools: new Set(), heldTools: new Set() },
+  token: { status: "active", jwt: "jwt", expiresAt: NOW + 60_000, planId: "plan-1", deniedTools: new Set() },
   stepCursor: 0,
   revisionsThisMessage: 0,
   currentMessageId: "m1",

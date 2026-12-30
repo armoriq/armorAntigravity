@@ -18,8 +18,8 @@ const active = (over: Partial<Extract<Token, { status: "active" }>> = {}): Token
   status: "active",
   jwt: "j",
   expiresAt: NOW + 60_000,
+  planId: "plan-9",
   deniedTools: new Set(),
-  heldTools: new Set(),
   ...over,
 });
 
@@ -56,9 +56,33 @@ describe("checkIntent order", () => {
       code: "intent_drift",
       reason: "write_to_file not in plan. Call register_intent_plan with the full updated plan, including this step, and a reason, then retry.",
     });
-    expect(check(conv("c", { token: active({ heldTools: new Set(["run_command"]) }) }), "run_command")).toEqual({
-      kind: "hold",
-      reason: "ArmorIQ holds run_command for approval",
+    expect(check(conv("c", { token: active({ deniedTools: new Set(["run_command"]) }) }), "run_command")).toEqual({
+      kind: "deny",
+      code: "backend_denied_tool",
+      reason: "ArmorIQ denied run_command for this plan",
+    });
+  });
+
+  test("a plan whose token is still being issued denies with intent_token_pending", () => {
+    expect(check(conv("c", { token: { status: "pending" } }), "run_command")).toEqual({
+      kind: "deny",
+      code: "intent_token_pending",
+      reason: "ArmorIQ is issuing the token for this plan; retry in a few seconds",
+    });
+    expect(check(conv("c", { token: { status: "pending" } }), "view_file", true)).toEqual({ kind: "allow", stepIndex: null, paramMismatch: false });
+  });
+
+  test("a refused plan denies with intent_plan_refused and the server's path and message", () => {
+    expect(check(conv("c", { token: { status: "refused", code: "plan_refused", detail: "steps[0].arguments.path: must be a non-empty string" } }), "run_command")).toEqual({
+      kind: "deny",
+      code: "intent_plan_refused",
+      reason:
+        "ArmorIQ refused the intent plan (steps[0].arguments.path: must be a non-empty string). Call register_intent_plan with the full updated plan, including this step, and a reason, then retry.",
+    });
+    expect(check(conv("c", { token: { status: "refused", code: "plan_too_large" } }), "run_command")).toEqual({
+      kind: "deny",
+      code: "intent_plan_refused",
+      reason: "ArmorIQ refused the intent plan (plan too large). Call register_intent_plan with the full updated plan, including this step, and a reason, then retry.",
     });
   });
 });

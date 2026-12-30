@@ -46,8 +46,8 @@ const active = (over: Partial<Extract<Token, { status: "active" }>> = {}): Token
   status: "active",
   jwt: "jwt",
   expiresAt: NOW + 60_000,
+  planId: "plan-1",
   deniedTools: new Set(),
-  heldTools: new Set(),
   ...over,
 });
 
@@ -144,23 +144,60 @@ describe("decide", () => {
     expect(run("glob", { pattern: "*" }, { policy: strict, session: planless })).toMatchObject({ kind: "deny", code: "policy_forbid" });
   });
 
-  test("read-only tools still honour the backend's denied and held lists on a live token", () => {
-    expect(run("webfetch", { url: "https://x" }, { session: session({ token: active({ deniedTools: new Set(["webfetch"]) }) }) })).toMatchObject({
+  test("read-only tools still honour the backend's denied list on a live token, and run while the token is pending", () => {
+    expect(run("webfetch", { url: "https://x" }, { session: session({ token: active({ deniedTools: new Set(["webfetch"]) }) }) })).toEqual({
       kind: "deny",
       code: "backend_denied_tool",
+      reason: "ArmorIQ denied webfetch for this plan",
+      ruleId: null,
     });
-    expect(run("read", { filePath: "a" }, { session: session({ token: active({ heldTools: new Set(["read"]) }) }) })).toMatchObject({ kind: "hold" });
+    expect(run("read", { filePath: "a" }, { session: session({ token: { status: "pending" } }) })).toEqual({ kind: "allow", stepIndex: null, paramMismatch: false });
     expect(run("read", { filePath: "a" }, { session: session({ token: active({ expiresAt: NOW - 1 }) }) })).toMatchObject({ kind: "allow" });
     expect(run("read", { filePath: "a" }, { session: session({ token: { status: "refused", code: "account_revoked" } }) })).toMatchObject({ kind: "allow" });
   });
 
-  test("token checks: expired, denied by the backend, held by the backend", () => {
+  test("token checks: expired, denied by the backend", () => {
     expect(run("edit", {}, { session: session({ token: active({ expiresAt: NOW }) }) })).toMatchObject({ code: "intent_token_expired" });
     expect(run("edit", {}, { session: session({ token: active({ deniedTools: new Set(["edit"]) }) }) })).toMatchObject({
       kind: "deny",
       code: "backend_denied_tool",
     });
-    expect(run("edit", {}, { session: session({ token: active({ heldTools: new Set(["edit"]) }) }) })).toMatchObject({ kind: "hold" });
+  });
+
+  test("a plan whose token is still being issued denies with intent_token_pending", () => {
+    expect(run("edit", {}, { session: session({ token: { status: "pending" } }) })).toEqual({
+      kind: "deny",
+      code: "intent_token_pending",
+      reason: "ArmorIQ is issuing the token for this plan; retry in a few seconds",
+      ruleId: null,
+    });
+    expect(run("edit", {}, { session: session({ plan: null, token: { status: "pending" } }) })).toMatchObject({ code: "intent_plan_missing" });
+  });
+
+  test("a refused plan denies with intent_plan_refused and the server's path and message", () => {
+    const refused: Token = { status: "refused", code: "plan_refused", detail: "steps[1].arguments.path: must be a non-empty string" };
+    expect(run("edit", {}, { session: session({ token: refused }) })).toEqual({
+      kind: "deny",
+      code: "intent_plan_refused",
+      reason:
+        "ArmorIQ refused the intent plan (steps[1].arguments.path: must be a non-empty string). Call register_intent_plan with the full updated plan, including this step, and a reason, then retry.",
+      ruleId: null,
+    });
+    expect(run("edit", {}, { session: session({ token: { status: "refused", code: "plan_too_large" } }) })).toEqual({
+      kind: "deny",
+      code: "intent_plan_refused",
+      reason: "ArmorIQ refused the intent plan (plan too large). Call register_intent_plan with the full updated plan, including this step, and a reason, then retry.",
+      ruleId: null,
+    });
+  });
+
+  test("monitor mode allows a plan whose token is pending or refused", () => {
+    expect(run("edit", {}, { session: session({ mode: "monitor", token: { status: "pending" } }) })).toEqual({ kind: "allow", stepIndex: null, paramMismatch: false });
+    expect(run("edit", {}, { session: session({ mode: "monitor", token: { status: "refused", code: "plan_refused", detail: "x: y" } }) })).toEqual({
+      kind: "allow",
+      stepIndex: null,
+      paramMismatch: false,
+    });
   });
 
   test("backend tool lists also match the plan step's own action name", () => {

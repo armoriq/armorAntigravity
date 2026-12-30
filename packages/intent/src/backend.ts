@@ -1,4 +1,6 @@
+import { deniedToolsOf } from "@armorantigravity/adapter";
 import type { IntentToken } from "@armoriq/sdk";
+import { planCheckOf } from "@armoriq/sdk-dev";
 import { AGENT_ID, type CallResult, type DelegateRequest, type Delegation, type Draft, type IntentBackend, type Login, type Minted } from "./types.ts";
 
 export const TOKEN_VALIDITY_SECONDS = 3600;
@@ -55,8 +57,6 @@ function minimalToken(planId: string): IntentToken {
     rawToken: { token: undefined },
   };
 }
-
-const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 export function createSdkBackend(options: SdkBackendOptions): IntentBackend {
   let sdkPromise: Promise<Sdk> | null = null;
@@ -143,10 +143,6 @@ export function createSdkBackend(options: SdkBackendOptions): IntentBackend {
             revision: plan.revision,
           });
           const token = await client.getIntentToken(capture, options.mintPolicy(), TOKEN_VALIDITY_SECONDS, { contextId });
-          const validation: Record<string, unknown> = token.policyValidation ?? {};
-          // validated:false means the org has no agent or active policy, and the backend then lists every
-          // requested tool as denied. That is "no opinion", not a deny (PRD appendix A).
-          const backendChecked = validation.validated !== false;
           const expiresAtSec = Number(token.expiresAt);
           if (!token.planId) throw new Error("token response has no plan_id");
           if (!Number.isFinite(expiresAtSec)) throw new Error(`token response has an invalid expires_at: ${String(token.expiresAt)}`);
@@ -157,8 +153,8 @@ export function createSdkBackend(options: SdkBackendOptions): IntentBackend {
               status: "active",
               jwt: token.jwtToken || token.signature,
               expiresAt: Math.round(expiresAtSec * 1000),
-              deniedTools: new Set(backendChecked ? stringList(validation.denied_tools) : []),
-              heldTools: new Set(backendChecked ? stringList(validation.held_tools) : []),
+              planId: token.planId,
+              deniedTools: deniedToolsOf(planCheckOf(token.policyValidation)),
             },
           };
         },

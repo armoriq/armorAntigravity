@@ -45,17 +45,17 @@ export function decide(input: DecideInput): Decision {
   const token = root.token;
   // Read-only tools need no plan, but the backend's veto on a live token still applies.
   if (tools.readOnly.has(call.tool)) {
-    if (token?.status === "active" && now < token.expiresAt) {
-      if (token.deniedTools.has(call.tool)) return deny("backend_denied_tool", `ArmorIQ denied ${call.tool} for this plan`);
-      if (token.heldTools.has(call.tool)) return { kind: "hold", ruleId: null, reason: `ArmorIQ holds ${call.tool} for approval` };
+    if (token?.status === "active" && now < token.expiresAt && token.deniedTools.has(call.tool)) {
+      return deny("backend_denied_tool", `ArmorIQ denied ${call.tool} for this plan`);
     }
     return policyHold ?? { kind: "allow", stepIndex: null, paramMismatch: false };
   }
 
-  if (token?.status === "refused") {
-    return token.code === "account_revoked"
-      ? deny("account_revoked", "the ArmorIQ API key was revoked; run `armoriq login` again")
-      : deny("billing_blocked", "the ArmorIQ subscription is inactive or over quota");
+  if (token?.status === "refused" && token.code === "account_revoked") {
+    return deny("account_revoked", "the ArmorIQ API key was revoked; run `armoriq login` again");
+  }
+  if (token?.status === "refused" && token.code === "billing_blocked") {
+    return deny("billing_blocked", "the ArmorIQ subscription is inactive or over quota");
   }
 
   const plan = root.plan;
@@ -67,6 +67,13 @@ export function decide(input: DecideInput): Decision {
   }
   if (!token) {
     return deny("intent_plan_missing", `the intent plan has no token. ${RECOVER}`);
+  }
+  if (token.status === "pending") {
+    return deny("intent_token_pending", "ArmorIQ is issuing the token for this plan; retry in a few seconds");
+  }
+  if (token.status === "refused") {
+    const detail = token.code === "plan_too_large" ? "plan too large" : (token.detail ?? "plan refused");
+    return deny("intent_plan_refused", `ArmorIQ refused the intent plan (${detail}). ${RECOVER}`);
   }
   if (now >= token.expiresAt) {
     return deny("intent_token_expired", `the intent token expired. ${RECOVER}`);
@@ -80,7 +87,6 @@ export function decide(input: DecideInput): Decision {
   if (named(token.deniedTools)) {
     return deny("backend_denied_tool", `ArmorIQ denied ${call.tool} for this plan`);
   }
-  if (named(token.heldTools)) return { kind: "hold", ruleId: null, reason: `ArmorIQ holds ${call.tool} for approval` };
   if (policyHold) return policyHold;
 
   return { kind: "allow", stepIndex: check.stepIndex, paramMismatch: check.paramMismatch };

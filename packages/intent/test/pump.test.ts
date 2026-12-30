@@ -34,7 +34,7 @@ function setup(mintResult: () => CallResult<Minted>, onUnauthorized?: () => void
   };
   const pump = createTokenPump({ registry, backend, login: () => LOGIN, log: silentLog, now, idleAfterStopMs: 1000, ...(onUnauthorized ? { onUnauthorized } : {}) });
   registry.open(REF);
-  const token = (expiresAt: number) => ({ status: "active" as const, jwt: "j", expiresAt, deniedTools: new Set<string>(), heldTools: new Set<string>() });
+  const token = (expiresAt: number) => ({ status: "active" as const, jwt: "j", expiresAt, planId: plan.id, deniedTools: new Set<string>() });
   registry.setPlan(KEY, plan, token(clock + 3_600_000));
   const cycle = async () => {
     pump.kick();
@@ -67,7 +67,7 @@ describe("token pump", () => {
   });
 
   test("re-mints within 60 s of expiry with the raw conversationId and keeps the step cursor", async () => {
-    const s = setup(() => ({ ok: true, value: { planId: "plan-2", token: { status: "active", jwt: "j2", expiresAt: 9e12, deniedTools: new Set(), heldTools: new Set() } } }));
+    const s = setup(() => ({ ok: true, value: { planId: "plan-2", token: { status: "active", jwt: "j2", expiresAt: 9e12, planId: "plan-2", deniedTools: new Set() } } }));
     s.registry.advance(KEY, 0);
     await s.cycle();
     expect(s.mints).toEqual([]);
@@ -96,7 +96,7 @@ describe("token pump", () => {
   });
 
   test("a plan replaced while the mint ran has its new plan id revoked", async () => {
-    const s = setup(() => ({ ok: true, value: { planId: "plan-stale", token: { status: "active", jwt: "j", expiresAt: 9e12, deniedTools: new Set(), heldTools: new Set() } } }));
+    const s = setup(() => ({ ok: true, value: { planId: "plan-stale", token: { status: "active", jwt: "j", expiresAt: 9e12, planId: "plan-stale", deniedTools: new Set() } } }));
     s.onMint(() => s.registry.setPlan(KEY, { ...plan, id: "plan-new", hash: "h2" }, s.token(9e12)));
     s.advance(3_600_000 - 10_000);
     await s.cycle();
@@ -139,7 +139,7 @@ describe("token pump", () => {
   });
 
   test("a refresh that completes after shutdown revokes the plan id it minted", async () => {
-    const s = setup(() => ({ ok: true, value: { planId: "plan-late", token: { status: "active", jwt: "j", expiresAt: 9e12, deniedTools: new Set(), heldTools: new Set() } } }));
+    const s = setup(() => ({ ok: true, value: { planId: "plan-late", token: { status: "active", jwt: "j", expiresAt: 9e12, planId: "plan-late", deniedTools: new Set() } } }));
     let stopping: Promise<void> = Promise.resolve();
     s.onMint(() => {
       stopping = s.pump.stop();
