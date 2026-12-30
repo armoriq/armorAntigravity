@@ -19,6 +19,8 @@ curl -fsSL https://armoriq.ai/install_armorantigravity.sh | bash -s -- --uninsta
 
 `~/.armoriq/armorantigravity/bin/armorantigravity status` shows the login, the daemon, the update state and which Antigravity surfaces were found.
 
+`armorantigravity policy list|view|add|remove|reset|default|template|confirm|cancel` manages the local policy in `~/.armoriq/armorantigravity/policy.json`. In Antigravity, `/armor <command>` asks the agent to run it. Changes are only staged: you apply one by running `armorantigravity policy confirm <id>` in your own terminal, and ArmorIQ blocks the agent from running confirm. Your workspace policy from the ArmorIQ console still applies, and for each tool call the stricter of the two decisions wins.
+
 ### Antigravity plugin
 
 Each release also attaches `armoriq-antigravity-plugin.zip`, the same guard packaged as an Antigravity plugin. Unzip it and run `agy plugin install <folder>`, then sign in with `npx -y @armoriq/sdk login --product armorantigravity --backend https://api.armoriq.ai`. It needs node 22 or newer. Use the plugin or the installer, not both: with the installer's install present, the plugin passes every call to it. The plugin does not update itself; install the newer release's plugin to upgrade.

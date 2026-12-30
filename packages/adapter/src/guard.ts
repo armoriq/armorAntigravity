@@ -21,7 +21,26 @@ export function guardPaths(home: string): string[] {
     path.join(config, "rules", "armoriq.md"),
     path.join(config, "mcp_config.json"),
     path.join(config, "plugins", "armoriq"),
+    path.join(config, "global_workflows", "armor.md"),
+    path.join(home, ".gemini", "antigravity-ide", "global_workflows", "armor.md"),
+    path.join(config, "armoriq"),
   ];
+}
+
+function runsPolicyConfirm(command: string, home: string): boolean {
+  const parsed = parseShell(command, { cwd: null, home });
+  if (!parsed.ok) {
+    const lower = command.toLowerCase();
+    const at = lower.indexOf("armorantigravity");
+    const policy = at < 0 ? -1 : lower.indexOf("policy", at);
+    return policy >= 0 && lower.indexOf("confirm", policy) >= 0;
+  }
+  return parsed.segments.some((seg) => {
+    const words = seg.raw.map((w) => w.toLowerCase());
+    const at = words.findIndex((w) => path.basename(w) === "armorantigravity");
+    const rest = words.slice(at + 1).filter((w) => !w.startsWith("-"));
+    return at >= 0 && rest[0] === "policy" && rest[1] === "confirm";
+  });
 }
 
 // Operands written or created in place.
@@ -367,6 +386,9 @@ export function checkGuard(call: MappedCall, ctx: GuardContext): GuardViolation 
     case "shell": {
       const command = str(call.args.command);
       if (command === null) return null;
+      if (runsPolicyConfirm(command, ctx.home)) {
+        return { path: "armorantigravity policy confirm", reason: `${call.name} may not apply an ArmorIQ policy change; only the user can, by running armorantigravity policy confirm in their own terminal` };
+      }
       const hit = shellWritesGuard(command, str(call.args.workdir) ?? ctx.workspace, ctx);
       return hit ? deny(hit) : null;
     }

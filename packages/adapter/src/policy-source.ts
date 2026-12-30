@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { ROUTES } from "@armoriq/sdk-next/plugin";
 import type { CompiledPolicy, CompileResult, Log } from "./core-contract.ts";
 import type { ReadyEdge } from "./policy-v2.ts";
+import { SEVERITY } from "./shell-policy.ts";
 import { isRecord } from "./tools.ts";
 
 export type PolicyOrigin = "backend" | "file" | "default" | "fail_closed";
@@ -12,6 +13,7 @@ export type ActivePolicy = {
   readonly origin: PolicyOrigin;
   // activeVersion from GET /policies/profiles/active; null unless origin is "backend".
   readonly backendVersion: number | null;
+  readonly layers?: { readonly org: CompiledPolicy; readonly local: ActivePolicy };
 };
 
 // The workspace's Tools mode, sent with the org policy: Quiet is shadow, Show in chat is shadow with
@@ -59,10 +61,18 @@ function fingerprint(s: Stats | null): string {
   return s ? `${s.ino}:${s.size}:${s.mtimeMs}` : "missing";
 }
 
-// Local file layer ported from armorOpenCode src/state/policy-source.ts; the
-// backend layer from armorClaude syncActivePolicyFromBackend. The org policy,
-// when the backend has a confirmed one, wins over the file. A failed or
-// invalid pull keeps whatever was enforced before; it never loosens.
+export function strictestPolicy(org: CompiledPolicy, local: CompiledPolicy): CompiledPolicy {
+  return {
+    hash: `${org.hash}+${local.hash}`,
+    intentRequired: org.intentRequired || local.intentRequired,
+    evaluate(call) {
+      const a = org.evaluate(call);
+      const b = local.evaluate(call);
+      return SEVERITY[b.effect] > SEVERITY[a.effect] ? b : a;
+    },
+  };
+}
+
 export function createPolicySource(options: PolicySourceOptions): PolicySource {
   const { path, compile, log } = options;
 
@@ -215,8 +225,18 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
   const refreshTimer = setInterval(() => void refresh(), options.refreshMs ?? 5 * 60_000);
   refreshTimer.unref?.();
 
+  let merged: ActivePolicy | null = null;
+  const current = (): ActivePolicy => {
+    const org = remote && remoteTag === options.edge()?.loginTag ? remote : null;
+    if (!org || local.origin === "default") return org ?? local;
+    if (merged?.layers?.org !== org.policy || merged.layers.local !== local || merged.backendVersion !== org.backendVersion) {
+      merged = { policy: strictestPolicy(org.policy, local.policy), origin: "backend", backendVersion: org.backendVersion, layers: { org: org.policy, local } };
+    }
+    return merged;
+  };
+
   return {
-    current: () => (remote && remoteTag === options.edge()?.loginTag ? remote : local),
+    current,
     refresh,
     stop() {
       stopped = true;

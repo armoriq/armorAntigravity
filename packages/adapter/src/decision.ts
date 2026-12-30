@@ -6,7 +6,7 @@ import type { McpGate } from "./mcp-gate.ts";
 import type { PolicyOrigin, PolicySource } from "./policy-source.ts";
 import { decideV2, type PolicyBundle, type V2Call, type V2Outcome, type V2Verdict } from "./policy-v2.ts";
 import { expandHome, parseShell } from "./shell.ts";
-import { segmentedPolicy } from "./shell-policy.ts";
+import { SEVERITY, segmentedPolicy } from "./shell-policy.ts";
 import { BUILTIN_MCP_SERVERS, mapToolCall, mcpPart, mcpToolName, nameReadings, type MapOptions, type MappedCall } from "./tools.ts";
 
 // The part of the daemon's HookContext (packages/daemon/src/plugin.ts) the
@@ -257,7 +257,8 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
 
   const judgeLocal = (call: MappedCall, conversationId: SessionID, stepIdx: number, mode: Mode, now: number): Judged => {
     const active = options.policy.current();
-    const policy = segmentedPolicy(active.policy, { isShell: (c) => c.tool === "run_command", home: options.guard.home });
+    const segmented = (p: CompiledPolicy) => segmentedPolicy(p, { isShell: (c) => c.tool === "run_command", home: options.guard.home });
+    const policy = segmented(active.policy);
     const core: CoreToolCall = {
       sessionId: conversationId,
       callId: `${conversationId}:${stepIdx}`,
@@ -265,10 +266,16 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
       args: call.args,
     };
     const decision = options.decide({ call: core, policy, mode, now });
+    const originOf = (d: AdapterDecision): PolicyOrigin => {
+      const { layers } = active;
+      if (!layers || (d.kind !== "deny" && d.kind !== "hold")) return active.origin;
+      const org = SEVERITY[segmented(layers.org).evaluate(core).effect];
+      return org >= SEVERITY[d.kind === "deny" ? "forbid" : "require_approval"] ? active.origin : layers.local.origin;
+    };
     const fromPolicy = (d: AdapterDecision): Judged => {
       const ruleId = d.kind === "deny" || d.kind === "hold" ? d.ruleId : null;
       const builtin = d.kind === "deny" && d.code !== "policy_forbid";
-      return { decision: d, attribution: builtin ? BUILTIN(ruleId) : { source: ORIGIN_SOURCE[active.origin], v2: null, ruleId, shadow: [] } };
+      return { decision: d, attribution: builtin ? BUILTIN(ruleId) : { source: ORIGIN_SOURCE[originOf(d)], v2: null, ruleId, shadow: [] } };
     };
     if (decision.kind !== "allow" || call.category !== "mcp" || (mode === "monitor" && !options.orgMonitor?.())) return fromPolicy(decision);
 

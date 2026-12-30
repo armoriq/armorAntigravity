@@ -20,6 +20,9 @@ const forbid = (id: string, tool: string) => ({
   statements: [{ id, effect: "forbid", principal: { type: "agent", id: "claude-code" }, action: { type: "tool", eq: tool }, resource: { type: "workspace", scope: "current" }, conditions: [] }],
 });
 
+const allowAll = (id: string) => ({ ...forbid(id, "*"), statements: [{ ...forbid(id, "*").statements[0], effect: "permit" }] });
+const hold = (id: string, tool: string) => ({ ...forbid(id, tool), statements: [{ ...forbid(id, tool).statements[0], effect: "require_approval" }] });
+
 const active = (version: number, policy: unknown) => ({ status: 200, body: { version, policy, updatedBy: "dashboard", publishedAt: policy ? "2026-10-12T10:00:00.000Z" : null } });
 
 let dir = "";
@@ -101,20 +104,52 @@ describe("org policy from the proxy's active profile route", () => {
     return edge;
   };
 
-  test("a confirmed org policy wins over the local file and is pulled through the SDK transport with the key and client", async () => {
+  test("a confirmed org policy applies together with the local file and is pulled through the SDK transport with the key and client", async () => {
     const backend = await profile(() => active(3, forbid("org-no-shell", "run_command")));
     const { src } = source({ file: forbid("local-no-writes", "write_to_file"), edge: () => backend.edgeFor("ak_test_0123456789") });
 
     expect(await src.refresh()).toMatchObject({ kind: "applied", version: 3 });
     expect(src.current()).toMatchObject({ origin: "backend", backendVersion: 3 });
     expect(src.current().policy.evaluate(call("run_command")).ruleId).toBe("org-no-shell");
-    expect(src.current().policy.evaluate(call("write_to_file")).effect).toBe("permit");
+    expect(src.current().policy.evaluate(call("write_to_file")).ruleId).toBe("local-no-writes");
+    expect(src.current().policy.evaluate(call("view_file")).effect).toBe("permit");
 
     const req = backend.hits()[0];
     expect([req?.method, req?.path]).toEqual(["GET", "/v1/policy/profiles/active"]);
     expect(req?.headers["x-api-key"]).toBe("ak_test_0123456789");
     expect(req?.headers["x-armoriq-client"]).toBe("armorantigravity/0.1.0");
     expect(req?.headers["x-armoriq-monitor-aware"]).toBe("1");
+  });
+
+  test.each([
+    ["org allow + local deny", allowAll("org-allow"), forbid("local-deny", "run_command"), "local-deny", "file"],
+    ["org deny + local allow", forbid("org-deny", "run_command"), allowAll("local-allow"), "org-deny", "backend"],
+    ["org hold + local deny", hold("org-hold", "run_command"), forbid("local-deny", "run_command"), "local-deny", "file"],
+  ])("%s: the stricter decision wins", async (_label, org, file, ruleId, layer) => {
+    const backend = await profile(() => active(7, org));
+    const { src } = source({ file, edge: () => backend.edgeFor("ak_test_1") });
+    await src.refresh();
+    const merged = src.current();
+    expect(merged).toMatchObject({ origin: "backend", backendVersion: 7, layers: { local: { origin: "file" } } });
+    expect(merged.policy.evaluate(call("run_command"))).toMatchObject({ effect: "forbid", ruleId });
+    expect(merged.layers?.org.evaluate(call("run_command")).effect === "forbid" ? "backend" : "file").toBe(layer);
+    expect(src.current()).toBe(merged);
+  });
+
+  test("org hold + local allow holds", async () => {
+    const backend = await profile(() => active(1, hold("org-hold", "run_command")));
+    const { src } = source({ file: allowAll("local-allow"), edge: () => backend.edgeFor("ak_test_1") });
+    await src.refresh();
+    expect(src.current().policy.evaluate(call("run_command"))).toMatchObject({ effect: "require_approval", ruleId: "org-hold" });
+  });
+
+  test("a local policy edit applies on top of the org policy without a refresh", async () => {
+    const backend = await profile(() => active(1, allowAll("org-allow")));
+    const { src, path } = source({ file: allowAll("local-allow"), edge: () => backend.edgeFor("ak_test_1") });
+    await src.refresh();
+    expect(src.current().policy.evaluate(call("run_command")).effect).toBe("permit");
+    writeFileSync(path, JSON.stringify(forbid("local-deny", "run_command")));
+    await until(() => src.current().policy.evaluate(call("run_command")).effect === "forbid");
   });
 
   test("an answer without a Tools mode confirms Block, and one with a mode confirms that mode", async () => {
@@ -133,6 +168,8 @@ describe("org policy from the proxy's active profile route", () => {
     const { src } = source({ file: forbid("local", "write_to_file"), edge: () => backend.edgeFor("ak_test_1") });
     expect(await src.refresh()).toEqual({ kind: "no_backend_policy" });
     expect(src.current().origin).toBe("file");
+    expect(src.current().layers).toBeUndefined();
+    expect(src.current().policy.evaluate(call("write_to_file"))).toMatchObject({ effect: "forbid", ruleId: "local" });
   });
 
   test("an admin unpublishing the policy drops it on the next refresh", async () => {
