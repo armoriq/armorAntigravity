@@ -1,11 +1,12 @@
-import { saveLoginProfile } from "@armoriq/sdk/dist/credentials.js";
+import { saveLoginProfile } from "@armoriq/sdk-dev";
 import { isHookEvent, PROTOCOL_VERSION, type HookEvent } from "@armorantigravity/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { armoriqPlugins } from "../src/armoriq.ts";
+import { loginBinding } from "../src/auth.ts";
 import { startDaemon, type RunningDaemon } from "../src/daemon.ts";
 import { compileHook, hostTarget } from "../../../scripts/build-hook.ts";
 import { sandboxHome } from "./sandbox.ts";
@@ -48,6 +49,7 @@ function stubBackend() {
   const health: { now: BackendHealth } = { now: "up" };
   const bundle: { now: unknown } = { now: { orgId: "org-1", agents: [{ agentId: "armorantigravity", name: "armorantigravity", registeredName: null, registered: false, inactive: false, policy: null, policies: [], tools: [], members: [] }] } };
   const profile = { failing: false, delayMs: 0 };
+  const history = { relogin: false };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -83,12 +85,13 @@ function stubBackend() {
         const rows = isRows(json) ? json.rows : [];
         return Response.json({ written: rows.length, failures: [] });
       }
+      if (route === "GET /v1/account/device-history" && history.relogin) return Response.json({ error: "relogin_required", reason: "this key was replaced" }, { status: 403 });
       if (route === "GET /v1/telemetry/lease") return Response.json({ captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
       if (route === "POST /v1/traces") return Response.json({});
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -386,6 +389,18 @@ test("a 401 from the backend blocks every non-read call and asks for a new login
     ["run_command", "blocked", "backend_unreachable: login_rejected"],
   ]);
 }, 90_000);
+
+test("a 403 relogin_required from the backend marks the login for relogin, writes the marker and pauses uploads", async () => {
+  backend.history.relogin = true;
+  daemon = await signedInDaemon();
+  const running = daemon;
+  await until(() => running.auth.state().kind === "relogin_required", 15_000);
+  expect(backend.seen.filter((r) => r.path === "/v1/account/device-history").length).toBeGreaterThanOrEqual(1);
+  const login = running.auth.signedInLogin();
+  expect(login?.apiKey).toBe("ak_test_wiring");
+  expect(running.auth.uploadLogin()).toBeNull();
+  expect(readdirSync(running.paths.dataDir).filter((f) => f.startsWith("relogin-required-"))).toEqual([`relogin-required-${login ? loginBinding(login) : ""}`]);
+}, 30_000);
 
 test("a workspace mode the backend never confirmed blocks non-read calls until it answers", async () => {
   backend.profile.failing = true;

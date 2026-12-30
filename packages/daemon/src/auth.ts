@@ -1,10 +1,9 @@
-import { clientHeaders, type ClientIdentity } from "@armoriq/sdk/dist/client_identity.js";
-import { getCredentialsPath, isReloginRequired, loadLoginContext } from "@armoriq/sdk/dist/credentials.js";
 import type { Mode } from "@armorantigravity/protocol";
-import type { Posture } from "@armoriq/sdk-dev/plugin";
+import { isReloginRequired } from "@armoriq/sdk-dev";
+import { clientHeaders, loadLoginContext, type ClientIdentity, type Posture } from "@armoriq/sdk-dev/plugin";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import path from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import type { Config } from "./config.ts";
@@ -13,6 +12,7 @@ import type { Log } from "./log.ts";
 import { PRODUCT, type Env } from "./paths.ts";
 
 export const DEFAULT_BACKEND = "https://api.armoriq.ai";
+const armoriqHome = () => path.join(homedir(), ".armoriq");
 const RELOAD_DEBOUNCE_MS = 100;
 const DIR_POLL_MS = 10_000;
 
@@ -105,7 +105,7 @@ export function readLogin(env: Env, configuredBackend: string | null): Login | n
       : { apiKey: envKey, userId: "", orgId: "", email: "" }
     : saved;
   if (!identity) return null;
-  return { backend, ...identity, ...deviceIdentity(env, path.dirname(getCredentialsPath())) };
+  return { backend, ...identity, ...deviceIdentity(env, armoriqHome()) };
 }
 
 export const loginBinding = (login: Login) => createHash("sha256").update(`${login.backend}\n${login.apiKey}`).digest("hex").slice(0, 16);
@@ -115,7 +115,7 @@ export function createAuth(log: Log, opts: { env: Env; config: Config; dataDir: 
   const { env, config, dataDir } = opts;
   const orgMode = opts.orgMode ?? createOrgModeStore(dataDir, env, log, () => ("login" in state ? loginBinding(state.login) : null));
   const orgMonitor = () => "login" in state && state.kind !== "local_only" && orgMode.monitoring();
-  const armoriqDir = path.dirname(getCredentialsPath());
+  const armoriqDir = armoriqHome();
   const client = clientIdentity(config.channel);
   const headers = { ...clientHeaders(client), "X-ArmorIQ-Monitor-Aware": "1" };
   const listeners = new Set<(state: AuthState) => void>();
