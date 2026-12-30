@@ -1,4 +1,5 @@
 import rules from "@armorantigravity/mcp/rules/armoriq.md" with { type: "text" };
+import workflow from "./armor-workflow.md" with { type: "text" };
 import { dialSocket, resolveSocketPath } from "@armorantigravity/protocol/socket";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -27,6 +28,8 @@ const MCP_KEY = ["mcpServers", "armoriq"];
 const SOCKET_WAIT_MS = 10_000;
 // In every version of the rule this installer or dev-install wrote.
 const RULE_MARKER = "ArmorIQ intent enforcement";
+const WORKFLOW_MARKER = "ArmorIQ policy workflow.";
+const SHIM_MARKER = "armorantigravity policy commands";
 
 export interface Layout {
   readonly home: string;
@@ -34,6 +37,9 @@ export interface Layout {
   readonly hooksFile: string;
   readonly mcpFile: string;
   readonly rulesFile: string;
+  readonly workflowFile: string;
+  readonly ideWorkflowFile: string;
+  readonly policyShim: string;
   readonly dataDir: string;
   readonly binDir: string;
   readonly configFile: string;
@@ -54,6 +60,9 @@ export function layout(home: string, env: Readonly<Record<string, string | undef
     hooksFile: path.join(geminiConfig, "hooks.json"),
     mcpFile: path.join(geminiConfig, "mcp_config.json"),
     rulesFile: path.join(geminiConfig, "rules", "armoriq.md"),
+    workflowFile: path.join(geminiConfig, "global_workflows", "armor.md"),
+    ideWorkflowFile: path.join(home, ".gemini", "antigravity-ide", "global_workflows", "armor.md"),
+    policyShim: path.join(geminiConfig, "armoriq", PRODUCT),
     dataDir,
     binDir: path.join(dataDir, "bin"),
     configFile: path.join(dataDir, "config.json"),
@@ -180,15 +189,16 @@ export async function install(opts: InstallOptions, deps: Deps): Promise<Install
   ensureDir(manifest, l.geminiConfig);
   if (editConfig(manifest, l.hooksFile, HOOKS_KEY, hooksValue(l.binDir))) changed.push(l.hooksFile);
   if (editConfig(manifest, l.mcpFile, MCP_KEY, mcpValue(l.binDir))) changed.push(l.mcpFile);
-  ensureDir(manifest, path.dirname(l.rulesFile));
-  const rulesBefore = existsSync(l.rulesFile) ? readFileSync(l.rulesFile, "utf8") : null;
-  if (!manifest.files[l.rulesFile]) {
-    manifest.files[l.rulesFile] = { original: rulesBefore !== null && !rulesBefore.includes(RULE_MARKER) ? rulesBefore : null, written: rules };
+  for (const { file, text, marker } of ownedFiles(l)) {
+    ensureDir(manifest, path.dirname(file));
+    const before = existsSync(file) ? readFileSync(file, "utf8") : null;
+    if (!manifest.files[file]) manifest.files[file] = { original: before !== null && !before.includes(marker) ? before : null, written: text };
+    if (before !== text) {
+      writeAtomic(file, text);
+      changed.push(file);
+    }
   }
-  if (rulesBefore !== rules) {
-    writeAtomic(l.rulesFile, rules);
-    changed.push(l.rulesFile);
-  }
+  chmodSync(l.policyShim, 0o755);
 
   const devManifest = path.join(l.dataDir, "dev-install.json");
   if (existsSync(devManifest)) {
@@ -274,16 +284,19 @@ export async function uninstall(opts: UninstallOptions, deps: Deps): Promise<str
   }
   await stopDaemon(l, deps.run, deps.log);
 
-  const rulesOriginal = manifest?.files[l.rulesFile]?.original ?? null;
-  if (rulesOriginal !== null) {
-    writeAtomic(l.rulesFile, rulesOriginal);
-    removed.push(`restored ${l.rulesFile}`);
-  }
-  for (const file of rulesOriginal === null ? [l.rulesFile, l.manifestFile] : [l.manifestFile]) {
-    if (existsSync(file)) {
+  for (const { file, marker } of ownedFiles(l)) {
+    const original = manifest?.files[file]?.original ?? null;
+    if (original !== null) {
+      writeAtomic(file, original);
+      removed.push(`restored ${file}`);
+    } else if (existsSync(file) && (manifest?.files[file] || readFileSync(file, "utf8").includes(marker))) {
       unlinkSync(file);
       removed.push(`removed ${file}`);
     }
+  }
+  if (existsSync(l.manifestFile)) {
+    unlinkSync(l.manifestFile);
+    removed.push(`removed ${l.manifestFile}`);
   }
   if (existsSync(l.binDir)) {
     rmSync(l.binDir, { recursive: true, force: true });
@@ -298,6 +311,16 @@ export async function uninstall(opts: UninstallOptions, deps: Deps): Promise<str
     if (statSync(dir).isDirectory() && readdirSync(dir).length === 0) rmdirSync(dir);
   }
   return removed;
+}
+
+function ownedFiles(l: Layout): { file: string; text: string; marker: string }[] {
+  const shim = ["#!/bin/sh", `[ "$1" = policy ] || { echo "only armorantigravity policy commands run from here" >&2; exit 2; }`, `exec ${shellQuote(path.join(l.binDir, PRODUCT))} "$@"`, ""].join("\n");
+  return [
+    { file: l.rulesFile, text: rules, marker: RULE_MARKER },
+    { file: l.workflowFile, text: workflow, marker: WORKFLOW_MARKER },
+    { file: l.ideWorkflowFile, text: workflow, marker: WORKFLOW_MARKER },
+    { file: l.policyShim, text: shim, marker: SHIM_MARKER },
+  ];
 }
 
 function removeOurs(text: string, key: readonly string[]): string {

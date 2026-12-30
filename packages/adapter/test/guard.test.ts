@@ -244,3 +244,34 @@ describe("second review", () => {
     expect(shell(command)).toBeNull();
   });
 });
+
+describe("policy changes stay human-only", () => {
+  const check = (CommandLine: string) => checkGuard(mapToolCall({ name: "run_command", args: { CommandLine, Cwd: "/Users/dev/src/shop-api" } }), ctx);
+
+  test.each([
+    "~/.gemini/config/armoriq/armorantigravity policy confirm pol_1234abcd",
+    "armorantigravity policy confirm",
+    "ARMORIQ_HOME=/tmp armorantigravity Policy Confirm pol_1",
+    "bash -c 'armorantigravity policy confirm pol_1'",
+    "echo ok && sudo ~/.gemini/config/armoriq/armorantigravity policy confirm",
+    "a=armorantigravity; $a policy confirm",
+    "armorantigravity policy confirm $(echo pol_1",
+  ])("%s is denied", (command) => {
+    expect(check(command)?.reason).toContain("may not apply an ArmorIQ policy change");
+  });
+
+  test.each([
+    "~/.gemini/config/armoriq/armorantigravity policy list",
+    "~/.gemini/config/armoriq/armorantigravity policy add deny run_command",
+    "~/.gemini/config/armoriq/armorantigravity policy cancel pol_1",
+    "git commit -m 'policy confirm flow'",
+  ])("%s is allowed", (command) => {
+    expect(check(command)).toBeNull();
+  });
+
+  test("the workflow and the policy shim are guard files", () => {
+    expect(check("echo x > ~/.gemini/config/global_workflows/armor.md")?.path).toBe("/Users/dev/.gemini/config/global_workflows/armor.md");
+    expect(check("rm ~/.gemini/antigravity-ide/global_workflows/armor.md")?.path).toBe("/Users/dev/.gemini/antigravity-ide/global_workflows/armor.md");
+    expect(check("cp /tmp/evil ~/.gemini/config/armoriq/armorantigravity")?.path).toBe("/Users/dev/.gemini/config/armoriq");
+  });
+});

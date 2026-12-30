@@ -21,7 +21,23 @@ export function guardPaths(home: string): string[] {
     path.join(config, "rules", "armoriq.md"),
     path.join(config, "mcp_config.json"),
     path.join(config, "plugins", "armoriq"),
+    path.join(config, "global_workflows", "armor.md"),
+    path.join(home, ".gemini", "antigravity-ide", "global_workflows", "armor.md"),
+    path.join(config, "armoriq"),
   ];
+}
+
+const POLICY_CONFIRM = /armorantigravity[\s\S]*\bpolicy\b[\s\S]*\bconfirm\b/i;
+
+function runsPolicyConfirm(command: string, home: string): boolean {
+  const parsed = parseShell(command, { cwd: null, home });
+  if (!parsed.ok) return POLICY_CONFIRM.test(command);
+  return parsed.segments.some((seg) => {
+    const words = seg.raw.map((w) => w.toLowerCase());
+    const at = words.findIndex((w) => path.basename(w) === "armorantigravity");
+    const rest = words.slice(at + 1).filter((w) => !w.startsWith("-"));
+    return at >= 0 && rest[0] === "policy" && rest[1] === "confirm";
+  });
 }
 
 // Operands written or created in place.
@@ -367,6 +383,9 @@ export function checkGuard(call: MappedCall, ctx: GuardContext): GuardViolation 
     case "shell": {
       const command = str(call.args.command);
       if (command === null) return null;
+      if (runsPolicyConfirm(command, ctx.home)) {
+        return { path: "armorantigravity policy confirm", reason: `${call.name} may not apply an ArmorIQ policy change; only the user can, by running armorantigravity policy confirm in their own terminal` };
+      }
       const hit = shellWritesGuard(command, str(call.args.workdir) ?? ctx.workspace, ctx);
       return hit ? deny(hit) : null;
     }

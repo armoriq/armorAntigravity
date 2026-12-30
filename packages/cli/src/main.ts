@@ -6,8 +6,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MIN_NODE_MAJOR } from "./wrapper.ts";
 import { parseArgs } from "node:util";
-import { DEFAULT_BACKENDS, install, layout, normalizeBackend, preflight, uninstall, waitForSocket, type Channel, type Deps } from "./install.ts";
+import { DEFAULT_BACKENDS, install, layout, normalizeBackend, preflight, PRODUCT, uninstall, waitForSocket, type Channel, type Deps } from "./install.ts";
 import { deviceLogin, hasLogin, logout } from "./login.ts";
+import { parsePolicyArgs, runPolicyCommand } from "./policy.ts";
+import { resolveArmoriqDir } from "@armorantigravity/protocol/socket";
 import { realRun } from "./service.ts";
 import { describeSurfaces, detectSurfaces, foundSurfaces, NO_SURFACE } from "./surfaces.ts";
 
@@ -18,6 +20,7 @@ Usage:
   armorantigravity uninstall [--purge] [--logout]
   armorantigravity login [--backend <url>] [--force]
   armorantigravity status
+  armorantigravity policy list|view|add|remove|reset|default|template|confirm|cancel
   armorantigravity mcp            (the MCP server Antigravity starts; not for interactive use)
 
 install    copies the binaries to ~/.armoriq/armorantigravity/bin, signs in to ArmorIQ, adds the
@@ -26,6 +29,9 @@ install    copies the binaries to ~/.armoriq/armorantigravity/bin, signs in to A
            Requires an Antigravity installation; --force installs without one.
 uninstall  removes all of that and stops the daemon. --purge also deletes ~/.armoriq/armorantigravity
            (config, logs, queued uploads). The ArmorIQ login is kept unless --logout is given.
+policy     manages the local policy in ~/.armoriq/armorantigravity/policy.json. Changes are staged and
+           only applied by 'policy confirm', which must be run by you in a terminal. The agent can stage
+           them through the /armor workflow. 'armorantigravity policy help' lists the commands.
 `;
 
 const tty = process.stdout.isTTY && process.env.NO_COLOR === undefined;
@@ -61,6 +67,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdLogin(rest);
     case "status":
       return cmdStatus();
+    case "policy":
+      return cmdPolicy(rest);
     case "mcp":
       await import("@armorantigravity/mcp/main");
       return -1;
@@ -171,6 +179,14 @@ async function cmdLogin(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { force: { type: "boolean" }, backend: { type: "string" } }, strict: true });
   const backend = normalizeBackend(values.backend || process.env.ARMORIQ_BACKEND_URL?.trim() || installedBackend() || DEFAULT_BACKENDS.stable);
   return (await deviceLogin(backend, Boolean(values.force))) ? 0 : 1;
+}
+
+function cmdPolicy(args: string[]): number {
+  const dataDir = path.join(resolveArmoriqDir(process.env, home), PRODUCT);
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const result = runPolicyCommand(parsePolicyArgs(args), { dataDir, interactive, now: Date.now() });
+  (result.code === 0 ? console.log : console.error)(result.output);
+  return result.code;
 }
 
 async function cmdStatus(): Promise<number> {
