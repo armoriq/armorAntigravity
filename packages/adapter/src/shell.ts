@@ -20,6 +20,7 @@ export type ShellSegment = {
   readonly input: boolean;
   readonly heredoc: boolean;
   readonly wrapped: boolean;
+  readonly steps: readonly (readonly string[])[];
   // Directory the segment runs in, tracked through `cd`; null when unknown.
   readonly cwd: string | null;
 };
@@ -36,7 +37,7 @@ const GROUP_CLOSE_FOLLOW = " \t\n;|&)";
 // `.` in `\\.` does not match a line terminator, so a `\` before one ends a double-quoted run.
 const LINE_TERMINATOR = "\n\r\u2028\u2029";
 
-type Wrapper = { readonly withValue?: ReadonlySet<string>; readonly positional?: number; readonly stdin?: boolean };
+type Wrapper = { readonly withValue?: ReadonlySet<string>; readonly positional?: number; readonly stdin?: boolean; readonly shell?: boolean };
 const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
   ["sudo", { withValue: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user", "--close-from"]) }],
   ["doas", { withValue: new Set(["-u", "-C"]) }],
@@ -60,11 +61,14 @@ const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
   ["script", { withValue: new Set(["-t", "-T", "-B", "-I", "-O", "-E", "-c", "--command", "--log-io", "--log-in", "--log-out", "--log-timing", "--echo", "--logging-format"]), positional: 1 }],
   ["xcrun", { withValue: new Set(["-sdk", "--sdk", "--toolchain"]) }],
   ["spawn", { withValue: new Set(["-open"]) }],
+  ["arch", { withValue: new Set(["-arch", "-e", "-d"]) }],
+  ["watch", { withValue: new Set(["-n", "--interval", "-q", "--equexit"]), shell: true }],
 ]);
 const COMMAND_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["script", new Set(["-c", "--command"])],
   ["env", new Set(["-S", "--split-string"])],
 ]);
+const AWKS = new Set(["awk", "gawk", "mawk", "nawk"]);
 const FIND_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
 // Reserved words that can sit in front of a command without being it.
@@ -338,17 +342,19 @@ function optionValue(word: string, next: string | undefined, names: ReadonlySet<
   return null;
 }
 
-function unwrap(input: readonly string[]): { argv: string[]; stdin: boolean; wrapped: boolean; nested: string[] } {
+function unwrap(input: readonly string[]): { argv: string[]; stdin: boolean; wrapped: boolean; nested: string[]; steps: string[][] } {
   const argv = [...input];
   const nested: string[] = [];
+  const steps: string[][] = [];
   let i = 0;
   let stdin = false;
   let wrapped = false;
   for (;;) {
     while (/^\w+=/.test(argv[i] ?? "") || KEYWORDS.has(argv[i] ?? "")) i++;
-    const name = path.basename(argv[i] ?? "");
+    const name = path.basename(argv[i] ?? "").toLowerCase();
     const spec = WRAPPERS.get(name);
-    if (!spec) return { argv: argv.slice(i), stdin, wrapped, nested };
+    if (!spec) return { argv: argv.slice(i), stdin, wrapped, nested, steps };
+    steps.push(argv.slice(i));
     stdin ||= spec.stdin === true;
     wrapped = true;
     i++;
@@ -362,6 +368,7 @@ function unwrap(input: readonly string[]): { argv: string[]; stdin: boolean; wra
       } else i += spec.withValue?.has(a) ? 2 : 1;
     }
     i += spec.positional ?? 0;
+    if (spec.shell && i < argv.length) nested.push(argv.slice(i).join(" "));
   }
 }
 
@@ -383,6 +390,11 @@ function runsFromArgs(argv: readonly string[]): string[] {
     return out;
   }
   if (name === "expect") return args.flatMap((a, i) => (a === "-c" && args[i + 1] !== undefined ? [args[i + 1] ?? ""] : []));
+  if (AWKS.has(name)) {
+    const program = args.find((a, i) => !a.startsWith("-") && !/^-[vfF]$/.test(args[i - 1] ?? ""));
+    if (program === undefined || args.some((a) => /^-f/.test(a))) return [];
+    return [...program.matchAll(/system\s*\(\s*"((?:[^"\\]|\\.)*)"|"((?:[^"\\]|\\.)*)"\s*\|\s*getline|\|&?\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
+  }
   if (name === "socat") return args.flatMap((a) => /^(exec|system):/i.exec(a) ? [a.slice(a.indexOf(":") + 1).split(",")[0] ?? ""] : []);
   return [];
 }
@@ -479,12 +491,12 @@ function parseAt(command: string, cwd: string | null, home: string, vars: Map<st
     const redirects = simple.redirects.map((w) => expandVars(w, vars));
     const assigned = assignments(raw);
     if (assigned) for (const [k, v] of assigned) vars.set(k, v);
-    const { argv, stdin, wrapped, nested: launched } = unwrap(raw);
+    const { argv, stdin, wrapped, nested: launched, steps } = unwrap(raw);
     const name = path.basename(argv[0] ?? "");
     if (name === "cd" || name === "pushd") base = changeDir(argv.slice(1), base, home);
     // popd returns to a directory this parser no longer knows.
     if (name === "popd") base = null;
-    segments.push({ argv, raw, redirects, stdin, input: simple.input, heredoc: simple.heredoc, cwd: base, wrapped: outer || wrapped });
+    segments.push({ argv, raw, redirects, stdin, input: simple.input, heredoc: simple.heredoc, cwd: base, wrapped: outer || wrapped, steps });
 
     for (const inner of [...launched, ...runsFromArgs(argv)]) {
       const parsed = parseAt(inner, base, home, vars, depth + 1, true);

@@ -14,6 +14,7 @@ export type ActivePolicy = {
   // activeVersion from GET /policies/profiles/active; null unless origin is "backend".
   readonly backendVersion: number | null;
   readonly layers?: { readonly org: CompiledPolicy; readonly local: ActivePolicy };
+  readonly setsIntent?: boolean;
 };
 
 // The workspace's Tools mode, sent with the org policy: Quiet is shadow, Show in chat is shadow with
@@ -51,7 +52,13 @@ export type PolicySourceOptions = {
 // all-allow default would let a corrupted policy file disable enforcement.
 const FAIL_CLOSED_SOURCE = { schemaVersion: "armor.policy.v1", defaults: { decision: "deny" }, statements: [] };
 
-type Loaded = { kind: "missing" } | { kind: "ok"; policy: CompiledPolicy } | { kind: "invalid"; error: string };
+type Loaded = { kind: "missing" } | { kind: "ok"; policy: CompiledPolicy; setsIntent: boolean } | { kind: "invalid"; error: string };
+
+export function setsIntentRequired(raw: unknown): boolean {
+  if (!isRecord(raw)) return false;
+  const body = isRecord(raw.policy) ? raw.policy : raw;
+  return typeof (body.intentRequired ?? raw.intentRequired) === "boolean";
+}
 
 function isMissing(error: unknown): boolean {
   return isRecord(error) && error.code === "ENOENT";
@@ -61,10 +68,10 @@ function fingerprint(s: Stats | null): string {
   return s ? `${s.ino}:${s.size}:${s.mtimeMs}` : "missing";
 }
 
-export function strictestPolicy(org: CompiledPolicy, local: CompiledPolicy): CompiledPolicy {
+export function strictestPolicy(org: CompiledPolicy, local: CompiledPolicy, localSetsIntent = true): CompiledPolicy {
   return {
     hash: `${org.hash}+${local.hash}`,
-    intentRequired: org.intentRequired || local.intentRequired,
+    intentRequired: org.intentRequired || (localSetsIntent && local.intentRequired),
     evaluate(call) {
       const a = org.evaluate(call);
       const b = local.evaluate(call);
@@ -89,7 +96,7 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
       return { kind: "invalid", error: `policy is not valid JSON: ${String(error)}` };
     }
     const result = compile(raw);
-    return result.ok ? { kind: "ok", policy: result.policy } : { kind: "invalid", error: result.error };
+    return result.ok ? { kind: "ok", policy: result.policy, setsIntent: setsIntentRequired(raw) } : { kind: "invalid", error: result.error };
   };
   const statOrNull = (): Stats | null => {
     try {
@@ -113,7 +120,7 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
   } catch (error) {
     initial = isMissing(error) ? { kind: "missing" } : { kind: "invalid", error: String(error) };
   }
-  if (initial.kind === "ok") local = { policy: initial.policy, origin: "file", backendVersion: null };
+  if (initial.kind === "ok") local = { policy: initial.policy, origin: "file", backendVersion: null, setsIntent: initial.setsIntent };
   else if (initial.kind === "missing") local = { policy: fallback, origin: "default", backendVersion: null };
   else {
     log.error("policy rejected at startup; denying all tools until it is fixed", { path, error: initial.error });
@@ -132,8 +139,9 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
       return;
     }
     const policy = next.kind === "ok" ? next.policy : fallback;
-    if (policy.hash !== local.policy.hash || policy.intentRequired !== local.policy.intentRequired || local.origin === "fail_closed") {
-      local = { policy, origin: next.kind === "ok" ? "file" : "default", backendVersion: null };
+    const setsIntent = next.kind === "ok" && next.setsIntent;
+    if (policy.hash !== local.policy.hash || policy.intentRequired !== local.policy.intentRequired || setsIntent !== (local.setsIntent === true) || local.origin === "fail_closed") {
+      local = { policy, origin: next.kind === "ok" ? "file" : "default", backendVersion: null, setsIntent };
       log.info("policy reloaded", { path, hash: policy.hash, source: next.kind });
     }
   };
@@ -230,7 +238,7 @@ export function createPolicySource(options: PolicySourceOptions): PolicySource {
     const org = remote && remoteTag === options.edge()?.loginTag ? remote : null;
     if (!org || local.origin === "default") return org ?? local;
     if (merged?.layers?.org !== org.policy || merged.layers.local !== local || merged.backendVersion !== org.backendVersion) {
-      merged = { policy: strictestPolicy(org.policy, local.policy), origin: "backend", backendVersion: org.backendVersion, layers: { org: org.policy, local } };
+      merged = { policy: strictestPolicy(org.policy, local.policy, local.setsIntent === true), origin: "backend", backendVersion: org.backendVersion, layers: { org: org.policy, local } };
     }
     return merged;
   };

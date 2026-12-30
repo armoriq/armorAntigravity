@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { ANTIGRAVITY_TOOLS, compileAntigravityPolicy } from "@armorantigravity/adapter";
+import { ANTIGRAVITY_TOOLS, compileAntigravityPolicy, segmentedPolicy } from "@armorantigravity/adapter";
 import { canonicalPolicyHash, normalizePolicyIr } from "@armorantigravity/core";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +22,14 @@ const enforced = (tool: string) => {
   if (!compiled.ok) throw new Error(compiled.error);
   return compiled.policy.evaluate({ sessionId: "s" as never, callId: "1", tool, args: {} }).effect;
 };
+
+const shellEffect = (command: string) => {
+  const compiled = compileAntigravityPolicy(JSON.parse(readFileSync(policyFile(), "utf8")));
+  if (!compiled.ok) throw new Error(compiled.error);
+  const policy = segmentedPolicy(compiled.policy, { isShell: (c) => c.tool === "run_command", home: "/Users/dev" });
+  return policy.evaluate({ sessionId: "s" as never, callId: "1", tool: "run_command", args: { command, CommandLine: command } }).effect;
+};
+const apply = (line: string) => run(`confirm ${proposalId(run(line).output)}`);
 
 beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agy-policy-"));
@@ -188,9 +196,9 @@ describe("staging and confirm", () => {
     expect(existsSync(policyFile())).toBe(false);
   });
 
-  test("the agent cannot replace a proposal staged from the terminal, and cancel discards it", () => {
+  test("a proposal staged from the terminal is replaced only through the dialog, and cancel discards it", () => {
     const id = proposalId(run("add deny run_command").output);
-    expect(run("add allow run_command", agent).output).toBe(`Proposal ${id} from your terminal is waiting for confirmation, so it cannot be replaced from here.`);
+    expect(run("add allow run_command", { ...agent, dialog: answering("cancel") }).output).toBe(`Not changed: the dialog was cancelled or closed. ${id} is still staged.`);
     expect(run(`confirm pol_00000000`).output).toBe(`The staged proposal is ${id}, not pol_00000000.`);
     expect(run(`cancel ${id}`).output).toBe(`Discarded proposal ${id}.`);
     expect(run("confirm").output).toStartWith("No staged policy change to confirm.");
@@ -238,6 +246,140 @@ describe("staging and confirm", () => {
     }
     expect(shown).toHaveLength(0);
     expect(existsSync(policyFile())).toBe(false);
+  });
+
+  test.each(["git", "rm"])("deny %s blocks the program however it is run", (program) => {
+    const staged = run(`add deny ${program}`);
+    expect(staged.output).toContain(`+ policy1: deny program ${program}`);
+    expect(staged.output).toContain("Program rules are best effort");
+    expect(run(`confirm ${proposalId(staged.output)}`).code).toBe(0);
+    expect(run("list").output).toContain(`policy1: deny program ${program}`);
+    for (const command of [`${program} x`, `/usr/bin/${program} x`, `env ${program} x`, `sh -c '${program} x'`, `echo x | xargs ${program}`, `${program.toUpperCase()} x`, `arch -arm64 ${program} x`, `watch ${program} x`, `$(echo ${program}) x`, `echo '${program} x' | sh`]) {
+      expect(shellEffect(command)).toBe("forbid");
+    }
+    expect(shellEffect("ls")).toBe("permit");
+  });
+
+  test.each(["Bash", "bash", "SHELL"])("deny %s is a rule on the shell tool, not on a program", (name) => {
+    const staged = run(`add deny ${name}`);
+    expect(staged.output).not.toContain("program");
+    expect(run(`confirm ${proposalId(staged.output)}`).code).toBe(0);
+    expect(shellEffect("ls")).toBe("forbid");
+    expect(enforced("run_command")).toBe("forbid");
+  });
+
+  test("deny sudo blocks sudo behind other wrappers", () => {
+    apply("add deny sudo");
+    for (const command of ["env sudo ls", "command sudo ls", "time sudo ls", "timeout 5 sudo ls"]) expect(shellEffect(command)).toBe("forbid");
+    expect(shellEffect("env ls")).toBe("permit");
+  });
+
+  test("hold and allow on a program keep the rest of run_command as it was", () => {
+    apply("default deny");
+    apply("add allow git");
+    expect(shellEffect("git status")).toBe("permit");
+    expect(shellEffect("git log > out.txt")).toBe("forbid");
+    expect(shellEffect("rm x")).toBe("forbid");
+  });
+
+  test("a name that is not a tool, *, mcp_, browser_ or a known program is refused with the valid names", () => {
+    const result = run("add deny frobnicate");
+    expect(result.code).toBe(2);
+    expect(result.output).toContain('"frobnicate" is not a tool or program ArmorIQ knows');
+    expect(result.output).toContain("run_command");
+    expect(result.output).toContain("mcp_<server>_<tool>");
+    expect(result.output).toContain("git");
+    expect(existsSync(pendingFile())).toBe(false);
+    for (const name of ["*", "run_command", "Bash", "apply_patch", "mcp_github_create_issue", "browser_click", "curl"]) {
+      expect(run(`add deny ${name}`).code).toBe(0);
+    }
+  });
+
+  test.each([
+    ["reset", "reset to the default policy", "allow-all: allow *"],
+    ["template lockdown", "template lockdown", "unmatched tools: deny -> hold"],
+  ])("%s replaces a policy.json that does not compile", (line, reason, change) => {
+    writeFileSync(policyFile(), "{ nope");
+    expect(run("list").output).toContain("policy reset");
+    const staged = run(line);
+    expect(staged.code).toBe(0);
+    expect(staged.output).toContain(change);
+    const result = run(`confirm ${proposalId(staged.output)}`);
+    expect(result.code).toBe(0);
+    expect(shown.at(-1)).toContain(`The current policy.json cannot be read. It will be moved to ${policyFile()}.broken-2026-12-30T10-00-00-000Z and replaced.`);
+    expect(result.output).toContain(`Policy updated to v1: ${reason}`);
+    expect(compileAntigravityPolicy(JSON.parse(readFileSync(policyFile(), "utf8"))).ok).toBe(true);
+  });
+
+  test("reset keeps an unreadable policy.json as a private copy", () => {
+    apply("add deny run_command, write_to_file, search_web");
+    const broken = `${readFileSync(policyFile(), "utf8")}}`;
+    writeFileSync(policyFile(), broken);
+    const result = run(`confirm ${proposalId(run("reset").output)}`);
+    const copy = `${policyFile()}.broken-2026-12-30T10-00-00-000Z`;
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(`The unreadable policy.json was moved to ${copy}.`);
+    expect(shown.at(-1)).toContain(copy);
+    expect(readFileSync(copy, "utf8")).toBe(broken);
+    expect((broken.match(/"id": "policy\d"/g) ?? []).length).toBe(3);
+    expect(statSync(copy).mode & 0o777).toBe(0o600);
+    expect(compileAntigravityPolicy(JSON.parse(readFileSync(policyFile(), "utf8"))).ok).toBe(true);
+  });
+
+  test("a proposal staged against a broken file goes stale when the file changes again", () => {
+    writeFileSync(policyFile(), "{ nope");
+    const id = proposalId(run("reset").output);
+    writeFileSync(policyFile(), "{ still nope");
+    expect(run(`confirm ${id}`).output).toContain("is out of date");
+    expect(readFileSync(policyFile(), "utf8")).toBe("{ still nope");
+  });
+
+  test("a proposal staged from a terminal is cancelled or replaced only through the dialog", () => {
+    const id = proposalId(run("add deny run_command").output);
+    for (const who of [agent, human]) {
+      const declined = run(`cancel ${id}`, { ...who, dialog: answering("cancel") });
+      expect(declined.code).toBe(1);
+      expect(declined.output).toBe(`Not changed: the dialog was cancelled or closed. ${id} is still staged.`);
+      const replaced = run("add allow view_file", { ...who, dialog: answering("unavailable") });
+      expect(replaced.code).toBe(1);
+      expect(replaced.output).toContain("none can be shown here");
+      expect(replaced.output).toContain("2026-12-30T10:30:00.000Z");
+    }
+    expect(run(`cancel ${id}`, { ...human, env: { NODE_OPTIONS: "--require x" } }).output).toContain("NODE_OPTIONS is set");
+    expect(proposalId(readFileSync(pendingFile(), "utf8"))).toBe(id);
+    expect(shown.every((t) => t.startsWith(`Discard proposal ${id} (add deny run_command)`))).toBe(true);
+    expect(run(`cancel ${id}`, agent).output).toBe(`Discarded proposal ${id}.`);
+  });
+
+  test("a proposal staged without a terminal is cancelled and replaced without a dialog", () => {
+    const first = proposalId(run("add deny run_command", agent).output);
+    const second = proposalId(run("add deny view_file", agent).output);
+    expect(second).not.toBe(first);
+    expect(run(`cancel ${second}`, agent).output).toBe(`Discarded proposal ${second}.`);
+    expect(shown).toEqual([]);
+  });
+
+  test("a long change is cut to fit the dialog and points to the full list", () => {
+    const tools = Array.from({ length: 45 }, (_, i) => `mcp_server_tool${i}`);
+    const id = proposalId(run(`add deny ${tools.join(",")}`).output);
+    run(`confirm ${id}`, { ...human, dialog: answering("cancel") });
+    const text = shown.at(-1) ?? "";
+    expect(text.split("\n").filter((l) => l.startsWith("+ "))).toHaveLength(30);
+    expect(text).toContain("(15 more lines): 45 rules added and 0 removed in all. Cancel and read the full change with:");
+    expect(text).toContain("policy list");
+    expect(run("list").output.split("\n").filter((l) => l.startsWith("+ "))).toHaveLength(45);
+  });
+
+  test("the change to unmatched tools comes first in a long change and is counted", () => {
+    apply("default deny");
+    apply(`add deny ${Array.from({ length: 31 }, (_, i) => `mcp_server_tool${i}`).join(",")}`);
+    const id = proposalId(run("template all-allow").output);
+    run(`confirm ${id}`, { ...human, dialog: answering("cancel") });
+    const lines = (shown.at(-1) ?? "").split("\n");
+    const first = lines.findIndex((l) => l.startsWith("Changes from"));
+    expect(lines[first + 1]).toBe("  unmatched tools: deny -> allow");
+    expect(lines.filter((l) => l.startsWith("- "))).toHaveLength(29);
+    expect(shown.at(-1)).toContain("(2 more lines): 0 rules added and 31 removed in all, and unmatched tools: deny -> allow.");
   });
 
   test("an unchanged proposal is not staged", () => {

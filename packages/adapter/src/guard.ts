@@ -46,7 +46,7 @@ const unknowable = (word: string): boolean => /[$`*?[]/.test(word) || hasBraceLi
 
 const wild = (word: string): boolean => word.replace(new RegExp(DYNAMIC.source, "g"), "").replace(/\{[^}]*\}|\[[^\]]*\]|[*?/]/g, "") === "";
 
-function wordPattern(word: string): RegExp {
+export function wordPattern(word: string): RegExp {
   let out = "";
   for (let i = 0; i < word.length; i++) {
     const c = word[i] ?? "";
@@ -422,15 +422,21 @@ class Matcher {
 // Code an interpreter runs: an inline program, or the line itself when the
 // program arrives on stdin. A script file's contents cannot be seen; perl and
 // ruby -i edit their operands in place.
-function interpreterHit(seg: ShellSegment, name: string, m: Matcher, command: string): string | null {
-  const args = seg.argv.slice(1);
-  const flags = CODE_FLAGS.get(name) ?? [];
+export function inlineCode(argv: readonly string[]): string[] {
+  const args = argv.slice(1);
+  const flags = CODE_FLAGS.get(path.basename(argv[0] ?? "")) ?? [];
   const code: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? "";
     const clustered = /^-[A-Za-z]+$/.test(a) && flags.some((f) => f.length === 2 && f.startsWith("-") && a.endsWith(f.slice(1)));
     if ((flags.includes(a) || clustered) && args[i + 1] !== undefined) code.push(args[++i] ?? "");
   }
+  return code;
+}
+
+function interpreterHit(seg: ShellSegment, name: string, m: Matcher, command: string): string | null {
+  const args = seg.argv.slice(1);
+  const code = inlineCode(seg.argv);
   const operands = args.filter((a) => !a.startsWith("-") && !code.includes(a));
   if (GUARD_NAMES_FOR_SCRIPTS.has(name) && code.length === 0 && operands[0] !== undefined) code.push(operands[0]);
   for (const c of code) {
