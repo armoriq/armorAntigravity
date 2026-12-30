@@ -35,7 +35,9 @@ import {
   type PolicyView,
 } from "@armorantigravity/intent";
 import type { HookPayload, HookResponse, Surface } from "@armorantigravity/protocol";
+import { parseJsonc } from "@armorantigravity/protocol/jsonc";
 import { ROUTES } from "@armoriq/sdk-dev/plugin";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
@@ -152,6 +154,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     login: () => auth.uploadLogin(),
     mode: () => auth.mode(),
     policy: () => policyView(policy.current().policy),
+    knownMcpServers: () => [...mcpGate.statuses().keys(), ...configuredMcpServers()],
     mintPolicy: () => undefined,
     // Intent rows come from the plugin's own MCP tools.
     audit: (row) => recorder.audit({ ...row, capability: "mcp" }, { surface: surfaceOf(runtime, row.session_id) }),
@@ -310,6 +313,16 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       return own ? runtime.mcpOutcome(own, args, waitMs) : null;
     },
   };
+}
+
+function configuredMcpServers(): string[] {
+  try {
+    const config: unknown = parseJsonc(readFileSync(path.join(homedir(), ".gemini", "config", "mcp_config.json"), "utf8"));
+    const servers = typeof config === "object" && config !== null ? (config as { mcpServers?: unknown }).mcpServers : undefined;
+    return typeof servers === "object" && servers !== null && !Array.isArray(servers) ? Object.keys(servers) : [];
+  } catch {
+    return [];
+  }
 }
 
 function closedFor(closed: FailClosed | null): AdapterDecision | null {

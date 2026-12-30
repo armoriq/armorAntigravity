@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import type { Draft, PlanStep } from "./types.ts";
+import { editFamily } from "@armorantigravity/adapter";
+import type { PlanStep } from "./types.ts";
 
 // Claude, OpenCode and agy 1.4 names a model may write in a plan, mapped to the Antigravity tool they mean (PRD 5.3).
 const PLAN_ALIASES: ReadonlyMap<string, string> = new Map([
@@ -24,9 +24,6 @@ const PLAN_ALIASES: ReadonlyMap<string, string> = new Map([
   ["task", "invoke_subagent"],
   ["agent", "invoke_subagent"],
 ]);
-
-// Antigravity picks between these per edit count, so a plan naming either covers both.
-const EQUIVALENT: ReadonlyMap<string, string> = new Map([["multi_replace_file_content", "replace_file_content"]]);
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -55,12 +52,10 @@ export function planToolName(raw: string): string {
   const mcp = mcpForm(trimmed);
   if (mcp) return mcp;
   const lower = trimmed.toLowerCase();
-  return PLAN_ALIASES.get(lower) ?? lower;
+  return editFamily(PLAN_ALIASES.get(lower) ?? lower);
 }
 
-const family = (tool: string) => EQUIVALENT.get(tool) ?? tool;
-
-function tryJson(value: unknown): unknown {
+export function tryJson(value: unknown): unknown {
   if (typeof value !== "string") return value;
   try {
     return JSON.parse(value);
@@ -70,7 +65,7 @@ function tryJson(value: unknown): unknown {
 }
 
 // Models sometimes wrap the plan in `plan` or send `steps` as a JSON string (ArmorClaude coercePlanArgs).
-function coercePlanArgs(raw: unknown): unknown {
+export function coercePlanArgs(raw: unknown): unknown {
   if (!isPlainObject(raw)) return raw;
   let args = raw;
   if (args.plan !== undefined) {
@@ -82,34 +77,6 @@ function coercePlanArgs(raw: unknown): unknown {
   }
   if (typeof args.steps === "string") args = { ...args, steps: tryJson(args.steps) };
   return args;
-}
-
-const stepHashShape = (step: PlanStep): unknown => (step.params === undefined ? { action: step.action, tool: step.tool } : step);
-
-export type ParsePlanResult = { readonly ok: true; readonly plan: Draft } | { readonly ok: false; readonly error: string };
-
-export function parsePlan(raw: unknown, revision: number, messageId: string): ParsePlanResult {
-  const args = coercePlanArgs(raw);
-  if (!isPlainObject(args)) return { ok: false, error: "plan must be an object with goal and steps" };
-  if (typeof args.goal !== "string" || !args.goal.trim()) return { ok: false, error: "goal: a one-line summary is required" };
-  if (!Array.isArray(args.steps) || args.steps.length === 0) {
-    return { ok: false, error: "steps: a non-empty array of {action, description?, metadata?: {inputs?}} is required" };
-  }
-  const steps: PlanStep[] = [];
-  for (const [idx, entry] of args.steps.entries()) {
-    if (!isPlainObject(entry)) return { ok: false, error: `steps[${idx}] must be an object` };
-    const action = typeof entry.action === "string" ? entry.action : typeof entry.tool === "string" ? entry.tool : "";
-    if (!action.trim()) return { ok: false, error: `steps[${idx}].action is required (a tool name such as run_command or write_to_file)` };
-    if (entry.metadata !== undefined && !isPlainObject(entry.metadata)) return { ok: false, error: `steps[${idx}].metadata must be an object` };
-    const inputs = isPlainObject(entry.metadata) ? entry.metadata.inputs : undefined;
-    if (inputs !== undefined && !isPlainObject(inputs)) return { ok: false, error: `steps[${idx}].metadata.inputs must be an object` };
-    const tool = planToolName(typeof entry.tool === "string" && entry.tool.trim() ? entry.tool : action);
-    steps.push(inputs === undefined ? { action, tool } : { action, tool, params: inputs });
-  }
-  const hash = createHash("sha256")
-    .update(JSON.stringify({ goal: args.goal, steps: steps.map(stepHashShape) }))
-    .digest("hex");
-  return { ok: true, plan: { hash, goal: args.goal, steps, revision, registeredInMessage: messageId } };
 }
 
 function isSubsetValue(candidate: unknown, target: unknown): boolean {
@@ -130,14 +97,14 @@ export type PlanCheck =
 // Tool membership decides; params are advisory. The step chosen is the first match at or after the
 // cursor, preferring one whose declared inputs the call satisfies (ArmorOpenCode core/intent.ts checkCall).
 export function checkCall(steps: readonly PlanStep[], callTool: string, args: unknown, cursor: number): PlanCheck {
-  const tool = family(planToolName(callTool));
+  const tool = planToolName(callTool);
   let firstMatch = -1;
   let firstAhead = -1;
   let firstAheadParams = -1;
   let unconstrained = false;
   let anyParamMatch = false;
   steps.forEach((step, idx) => {
-    if (family(step.tool) !== tool) return;
+    if (editFamily(step.tool) !== tool) return;
     if (firstMatch < 0) firstMatch = idx;
     if (idx >= cursor && firstAhead < 0) firstAhead = idx;
     if (step.params === undefined) {

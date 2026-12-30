@@ -4,7 +4,7 @@ import { dialSocket, resolveSocketPath } from "@armorantigravity/protocol/socket
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
-import { isEmptyObjectAt, removeMember, setMember, type Json, type JsonObject } from "./jsonc.ts";
+import { isEmptyObjectAt, removeMember, setMember, type Json, type JsonObject } from "@armorantigravity/protocol/jsonc";
 import { renderUnit, serviceFor, startService, stopService, type Run, type Service } from "./service.ts";
 import { wrapperText } from "./wrapper.ts";
 

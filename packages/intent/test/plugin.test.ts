@@ -17,7 +17,7 @@ const preInvocation: HookPayload = { ...base, event: "PreInvocation", invocation
 const register: HookPayload = {
   ...base,
   event: "PreToolUse",
-  toolCall: { name: "mcp_armoriq_register_intent_plan", args: { goal: "list files", steps: [{ action: "run_command" }] } },
+  toolCall: { name: "mcp_armoriq_register_intent_plan", args: { goal: "list files", steps: [{ action: "run_command", arguments: {} }] } },
   stepIdx: 1,
 };
 const runCommand: HookPayload = { ...base, event: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "ls" } }, stepIdx: 2 };

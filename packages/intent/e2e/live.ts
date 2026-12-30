@@ -70,8 +70,8 @@ const ref = { surface: "cli" as const, conversationId };
 const key = conversationKey(ref);
 const show = (label: string, value: unknown) => console.log(`\n=== ${label}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`);
 
-show("register_intent_plan", await tools.handle(ref, "register_intent_plan", { goal: "Run the test suite", steps: [{ action: "run_command", description: "run tests", metadata: { inputs: { CommandLine: "bun test" } } }] }));
-show("MCP server outcome for the same call", await tools.outcome("register_intent_plan", { goal: "Run the test suite", steps: [{ action: "run_command", description: "run tests", metadata: { inputs: { CommandLine: "bun test" } } }] }, 100));
+show("register_intent_plan", await tools.handle(ref, "register_intent_plan", { goal: "Run the test suite", steps: [{ tool: "run_command", description: "run tests", arguments: { CommandLine: "bun test" } }] }));
+show("MCP server outcome for the same call", await tools.outcome("register_intent_plan", { goal: "Run the test suite", steps: [{ tool: "run_command", description: "run tests", arguments: { CommandLine: "bun test" } }] }, 100));
 
 const args = { TargetFile: "/repo/src/secrets.ts", CodeContent: "export const x = 1;" };
 const verdict = checkIntent({ root: registry.root(key), tool: "write_to_file", args, readOnly: false, now: Date.now() });
@@ -98,7 +98,7 @@ await turn.close({ status: "ok", endTime: new Date() });
 await telemetry.forceFlush();
 await telemetry.close();
 
-show("revision", await tools.handle(ref, "register_intent_plan", { goal: "Run tests and fix a file", steps: [{ action: "run_command" }, { action: "write_to_file" }], reason: "the test needs a fixture file" }));
+show("revision", await tools.handle(ref, "register_intent_plan", { goal: "Run tests and fix a file", steps: [{ tool: "run_command", arguments: {} }, { tool: "write_to_file", arguments: {} }], reason: "the test needs a fixture file" }));
 await tools.settled();
 show("trust_delegate", await tools.handle(ref, "trust_delegate", { delegatePublicKey: "ed25519:e2e-child", subtreePath: "/steps/[0]", targetAgent: "e2e-child" }));
 

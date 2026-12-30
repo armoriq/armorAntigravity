@@ -56,7 +56,7 @@ const parentPlanCall: HookPayload = {
   transcriptPath: "",
   artifactDirectoryPath: `/private/tmp/agspike/home/.gemini/antigravity-cli/brain/${PARENT}`,
   modelName: "gemini-3.8-flash-high",
-  toolCall: { name: "mcp_armoriq_register_intent_plan", args: { goal: "delegate work", steps: [{ action: "invoke_subagent" }, { action: "run_command" }] } },
+  toolCall: { name: "mcp_armoriq_register_intent_plan", args: { goal: "delegate work", steps: [{ action: "invoke_subagent", arguments: {} }, { action: "run_command", arguments: {} }] } },
   stepIdx: 1,
 };
 

@@ -49,7 +49,7 @@ export function recordingBackend(opts: { gate?: boolean; now?: () => number } = 
   return { backend, mints, reanchors, revokes, release: () => gates.splice(0).forEach((r) => r()) };
 }
 
-export function harness(opts: { gate?: boolean; login?: Login | null; policy?: PolicyView } = {}) {
+export function harness(opts: { gate?: boolean; login?: Login | null; policy?: PolicyView; knownMcpServers?: string[] } = {}) {
   const registry = createRegistry();
   const rec = recordingBackend({ gate: opts.gate ?? false });
   const audit: AuditRow[] = [];
@@ -60,6 +60,7 @@ export function harness(opts: { gate?: boolean; login?: Login | null; policy?: P
     login: () => login,
     mode: () => (login ? "enforce" : "monitor"),
     policy: () => opts.policy ?? permitAll,
+    knownMcpServers: () => opts.knownMcpServers ?? [],
     audit: (row) => audit.push(row),
     log: silentLog,
   });

@@ -6,7 +6,7 @@ import { LOGIN, silentLog } from "./helpers.ts";
 
 const REF = { surface: "app" as const, conversationId: "conv-1" };
 const KEY = conversationKey(REF);
-const plan: Plan = { id: "plan-1", hash: "h", goal: "g", steps: [{ action: "run_command", tool: "run_command" }], revision: 1, registeredInMessage: "turn-1" };
+const plan: Plan = { id: "plan-1", hash: "h", goal: "g", steps: [{ action: "run_command", tool: "run_command" }], stated: { version: "2", goal: "g", steps: [] }, revision: 1, registeredInMessage: "turn-1" };
 
 function setup(mintResult: () => CallResult<Minted>, onUnauthorized?: () => void) {
   let clock = 1_000_000;

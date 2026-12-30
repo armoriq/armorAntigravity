@@ -30,7 +30,7 @@ export function createServer(askDaemon: AskDaemon, version: string): McpServer {
         "without a registered plan those calls are blocked. To revise a registered plan, call it again with the full new plan and a reason.",
       inputSchema: {
         goal: z.string().optional().describe("One-line summary of what the plan accomplishes"),
-        steps: stepsArg.optional().describe("Ordered list of {action, description, metadata.inputs} steps (array, or JSON-stringified array)"),
+        steps: stepsArg.optional().describe("Ordered list of {mcp?, tool, description, arguments} steps (array, or JSON-stringified array). mcp names the server of an MCP tool; arguments names every argument the call passes, with file paths given exactly"),
         plan: planArg.optional().describe("Alternative: pass the whole plan as an object or JSON string"),
         reason: z.string().optional().describe("Required when revising an already registered plan: why the plan changed"),
       },

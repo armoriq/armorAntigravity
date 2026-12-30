@@ -10,6 +10,7 @@ const plan: Plan = {
   hash: "h",
   goal: "fix the build",
   steps: [{ action: "run_command", tool: "run_command" }],
+  stated: { version: "2", goal: "fix the build", steps: [] },
   revision: 1,
   registeredInMessage: "turn-1",
 };

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { isPlainObject, mcpPart, parsePlan } from "./plan.ts";
+import { isPlainObject, mcpPart } from "./plan.ts";
 import type { Conversation, Registry } from "./registry.ts";
+import { parsePlan } from "./stated.ts";
 import { AGENT_ID, CLIENT_ID, conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type DelegateRequest, type Draft, type IntentBackend, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
 
 export const OWN_TOOLS = ["register_intent_plan", "trust_reanchor", "trust_revoke", "trust_delegate", "policy_read"] as const;
@@ -86,6 +87,7 @@ export interface OwnToolDeps {
   login(): Login | null;
   mode(): "enforce" | "monitor";
   policy(): PolicyView;
+  knownMcpServers?(): Iterable<string>;
   audit(row: AuditRow): void;
   onRelogin?(reason: string): void;
   // A 401 on mint: the key is not accepted, which spec 0002 treats as signed out, not as a revoked account.
@@ -155,7 +157,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       return `Plan revision rejected: at most ${MAX_REVISIONS_PER_TURN} revisions are allowed per user message. Continue with the current plan or ask the user how to proceed.`;
     }
 
-    const parsed = parsePlan(raw, previous ? previous.revision + 1 : 1, `turn-${conv.turn}`);
+    const parsed = parsePlan(raw, previous ? previous.revision + 1 : 1, `turn-${conv.turn}`, new Set(deps.knownMcpServers?.() ?? []));
     if (!parsed.ok) return `Plan rejected: ${parsed.error}`;
     const forbidden = forbiddenStep(parsed.plan);
     if (forbidden) return forbidden;

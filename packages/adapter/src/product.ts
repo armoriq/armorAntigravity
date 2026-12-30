@@ -10,7 +10,7 @@ import {
   type ToolVocabulary,
 } from "@armorantigravity/core";
 import type { DecideFn } from "./decision.ts";
-import { canonicalToolName, mcpPart, nameReadings, policyNames } from "./tools.ts";
+import { canonicalToolName, editFamily, mcpPart, nameReadings, policyNames } from "./tools.ts";
 
 const NATIVE: ReadonlySet<string> = new Set([
   "run_command",
@@ -50,7 +50,7 @@ function mcpServerCandidates(tool: string): string[] {
 export const ANTIGRAVITY_TOOLS: ToolVocabulary = {
   readOnly: READ_ONLY,
   native: NATIVE,
-  canonical: (name) => canonicalToolName(name),
+  canonical: (name) => editFamily(canonicalToolName(name)),
   policyNames: (value) => policyNames(value),
   nameReadings,
   mcpServerCandidates,

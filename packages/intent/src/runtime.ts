@@ -29,6 +29,7 @@ export interface IntentRuntimeOptions {
   login(): Login | null;
   mode(): Mode;
   policy(): PolicyView;
+  knownMcpServers?(): Iterable<string>;
   // The compiled local policy for the mint body; see compileMintPolicy.
   mintPolicy(): Record<string, unknown> | undefined;
   audit(row: AuditRow): void;
@@ -69,6 +70,7 @@ export function createIntentRuntime(opts: IntentRuntimeOptions): IntentRuntime {
     audit: opts.audit,
     log: opts.log,
     now,
+    ...(opts.knownMcpServers ? { knownMcpServers: opts.knownMcpServers } : {}),
     ...(opts.onRelogin ? { onRelogin: opts.onRelogin } : {}),
     ...(opts.onUnauthorized ? { onUnauthorized: opts.onUnauthorized } : {}),
   });

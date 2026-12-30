@@ -29,12 +29,12 @@ export interface SdkBackendOptions {
 export function toSdkPlan(plan: Draft): { goal: string; steps: Record<string, unknown>[]; metadata: Record<string, unknown> } {
   return {
     goal: plan.goal,
-    steps: plan.steps.map((s) => ({
+    steps: plan.steps.map((s, i) => ({
       action: s.tool,
       tool: s.tool,
       mcp: AGENT_ID,
       description: s.action,
-      metadata: s.params ? { inputs: s.params } : {},
+      metadata: { inputs: JSON.parse(JSON.stringify(plan.stated.steps[i]?.arguments ?? {})) },
     })),
     metadata: { goal: plan.goal, source: PLAN_SOURCE, plan_hash: plan.hash },
   };

@@ -8,7 +8,7 @@ import { harness, LOGIN, permitAll, recordingBackend, silentLog } from "./helper
 const A: ConversationRef = { surface: "cli", conversationId: "conv-a" };
 const B: ConversationRef = { surface: "cli", conversationId: "conv-b" };
 
-const plan = (goal: string, ...actions: string[]) => ({ goal, steps: actions.map((action) => ({ action })) });
+const plan = (goal: string, ...actions: string[]) => ({ goal, steps: actions.map((action) => ({ action, arguments: {} })) });
 
 describe("parallel conversations", () => {
   test("two conversations registering at the same time never see each other's plan", async () => {
@@ -105,6 +105,29 @@ describe("registration rules", () => {
     );
     expect(h.mints).toEqual([]);
     expect(h.registry.root(conversationKey(A))?.plan).toBeNull();
+  });
+
+  test("a plan the SDK or the naming refuses stores nothing and mints nothing", async () => {
+    const h = harness({ knownMcpServers: ["github"] });
+    const steps = [
+      { tool: "mcp_gitlab_create_issue", arguments: {} },
+      { mcp: "fs", tool: "read", arguments: { file_path: { free: null } } },
+    ];
+    expect(await h.tools.handle(A, "register_intent_plan", { goal: "g", steps })).toBe(
+      [
+        'Plan rejected: Step 1 (mcp_gitlab_create_issue): ArmorIQ does not know which MCP server this name belongs to; name the server in mcp, as {"mcp": "<server>", "tool": "<tool>", "arguments": {...}}.',
+        'Step 2 (read): "file_path" is a file path and must be its exact value.',
+      ].join("\n"),
+    );
+    expect(h.mints).toEqual([]);
+    expect(h.registry.root(conversationKey(A))?.plan).toBeNull();
+  });
+
+  test("a folded MCP name resolves against the servers the daemon knows", async () => {
+    const h = harness({ knownMcpServers: ["github"] });
+    expect(await h.tools.handle(A, "register_intent_plan", { goal: "g", steps: [{ tool: "mcp_github_create_issue", arguments: { title: "x" } }] })).toStartWith("Intent registered: 1 steps.");
+    expect(h.mints).toEqual([{ contextId: "conv-a", goal: "g", tools: ["mcp_github_create_issue"] }]);
+    expect(h.registry.root(conversationKey(A))?.plan?.stated.steps.map((s) => [s.mcp, s.tool])).toEqual([["github", "create_issue"]]);
   });
 
   test("logged out, the plan is kept locally with an empty id and nothing is minted", async () => {

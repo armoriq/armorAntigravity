@@ -2,5 +2,5 @@
   "name": "@armorantigravity/protocol",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./socket": "./src/socket.ts" }
+  "exports": { ".": "./src/index.ts", "./socket": "./src/socket.ts", "./jsonc": "./src/jsonc.ts" }
 }
