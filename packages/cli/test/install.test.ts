@@ -220,6 +220,36 @@ describe("install", () => {
   });
 });
 
+describe("/armor workflow", () => {
+  test("install writes the global workflow and a shim that only runs policy commands", async () => {
+    seed();
+    await install(opts(), deps());
+    expect(L().workflowFile).toBe(path.join(home, ".gemini", "config", "global_workflows", "armor.md"));
+    expect(L().ideWorkflowFile).toBe(path.join(home, ".gemini", "antigravity-ide", "global_workflows", "armor.md"));
+    const workflow = read(L().workflowFile);
+    expect(read(L().ideWorkflowFile)).toBe(workflow);
+    expect(workflow).toStartWith("---\ndescription: ");
+    expect(workflow).toContain("~/.gemini/config/armoriq/armorantigravity policy ARGS");
+    expect(workflow).toContain("Never run `policy confirm`");
+    expect(statSync(L().policyShim).mode & 0o111).toBeGreaterThan(0);
+    const cli = path.join(L().binDir, "armorantigravity");
+    writeFileSync(cli, '#!/bin/sh\necho "ran $*"\n', { mode: 0o755 });
+    const shim = (...args: string[]) => Bun.spawnSync([L().policyShim, ...args]);
+    expect(shim("policy", "list").stdout.toString()).toBe("ran policy list\n");
+    const refused = shim("uninstall");
+    expect([refused.exitCode, refused.stdout.toString(), refused.stderr.toString()]).toEqual([2, "", "only armorantigravity policy commands run from here\n"]);
+  });
+
+  test("uninstall keeps a workflow named armor.md that the user wrote", async () => {
+    mkdirSync(path.dirname(L().workflowFile), { recursive: true });
+    writeFileSync(L().workflowFile, "my own armor workflow\n");
+    await install(opts(), deps());
+    expect(read(L().workflowFile)).not.toBe("my own armor workflow\n");
+    await uninstall({ home, purge: false }, deps());
+    expect(read(L().workflowFile)).toBe("my own armor workflow\n");
+  });
+});
+
 describe("uninstall", () => {
   test("restores the user's files byte for byte and removes what install added", async () => {
     seed();
@@ -235,9 +265,15 @@ describe("uninstall", () => {
       `restored ${L().mcpFile}`,
       `removed ${path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`)}`,
       `removed ${L().rulesFile}`,
+      `removed ${L().workflowFile}`,
+      `removed ${L().ideWorkflowFile}`,
+      `removed ${L().policyShim}`,
       `removed ${L().manifestFile}`,
       `removed ${L().binDir}`,
     ]);
+    expect(existsSync(path.dirname(L().workflowFile))).toBe(false);
+    expect(existsSync(path.join(home, ".gemini", "antigravity-ide"))).toBe(false);
+    expect(existsSync(path.dirname(L().policyShim))).toBe(false);
     expect(read(L().hooksFile)).toBe(HOOKS);
     expect(read(L().mcpFile)).toBe(MCP);
     expect(existsSync(L().rulesFile)).toBe(false);

@@ -9,7 +9,7 @@ import { createDecisionHandler, type AdapterDecision, type DecideFn, type Decisi
 import { guardPaths } from "../src/guard.ts";
 import { createMcpGate, type McpGate } from "../src/mcp-gate.ts";
 import { parseHookPayload } from "../src/payload.ts";
-import { createPolicySource } from "../src/policy-source.ts";
+import { createPolicySource, strictestPolicy, type PolicySource } from "../src/policy-source.ts";
 import { DEFAULT_POLICY_SOURCE } from "@armorantigravity/core";
 import { compileAntigravityPolicy } from "../src/product.ts";
 import type { BackendToolLists } from "../src/backend-lists.ts";
@@ -27,12 +27,12 @@ const decideWith = (lists?: BackendToolLists, steps: readonly string[] | null = 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((c) => c()));
 
-function setup(opts: { policy?: unknown; decide?: DecideFn; gate?: McpGate; bundle?: PolicyBundle; onDecision?: (r: DecisionRecord) => void } = {}) {
+function setup(opts: { policy?: unknown; source?: PolicySource; decide?: DecideFn; gate?: McpGate; bundle?: PolicyBundle; onDecision?: (r: DecisionRecord) => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "agd-decision-"));
   const path = join(dir, "policy.json");
   if (opts.policy !== undefined) writeFileSync(path, JSON.stringify(opts.policy));
   const log = memoryLog();
-  const policy = createPolicySource({ path, compile: compileAntigravityPolicy, defaultSource: DEFAULT_POLICY_SOURCE, edge: () => null, log });
+  const policy = opts.source ?? createPolicySource({ path, compile: compileAntigravityPolicy, defaultSource: DEFAULT_POLICY_SOURCE, edge: () => null, log });
   cleanups.push(() => {
     policy.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -100,6 +100,13 @@ describe("built-in guard (#16)", () => {
       expect(res && "reason" in res && res.reason).toStartWith("ArmorIQ blocked this call [builtin_protected]: write_to_file may not modify");
       expect(records[0]).toMatchObject({ status: "blocked", decision: { code: "builtin_protected", ruleId: "builtin:guard_files" } });
     }
+  });
+
+  test("the /armor workflow's policy command passes the guard and the built-in rules, and confirm does not", () => {
+    const { handle } = setup();
+    expect(handle(hook("PreToolUse", runCommand("~/.gemini/config/armoriq/armorantigravity policy add deny run_command")))).toEqual(ALLOW);
+    expect(handle(hook("PreToolUse", runCommand("~/.gemini/config/armoriq/armorantigravity policy confirm pol_1")))).toMatchObject({ decision: "deny" });
+    expect(handle(hook("PreToolUse", runCommand("~/.armoriq/armorantigravity/bin/armorantigravity policy list")))).toMatchObject({ decision: "deny" });
   });
 
   test("run_command removing the plugin dir in a later segment is denied", () => {
@@ -489,6 +496,26 @@ describe("policy v2", () => {
     expect(records[0]?.attribution).toMatchObject({ source: "local", v2: null });
     expect(handle(hook("PreToolUse", writeFile()))).toEqual(ALLOW);
     expect(records[1]?.attribution).toMatchObject({ source: "local" });
+  });
+
+  test("under an org policy each block is recorded against the layer that decided it", () => {
+    const compiled = (raw: unknown) => {
+      const r = compileAntigravityPolicy(raw);
+      if (!r.ok) throw new Error(r.error);
+      return r.policy;
+    };
+    const org = compiled({ ...rule("org-hold-shell", "require_approval", "run_command"), statements: [...rule("org-hold-shell", "require_approval", "run_command").statements, ...rule("org-no-writes", "forbid", "write_to_file").statements] });
+    const local = { policy: compiled(rule("local-no-shell", "forbid", "run_command")), origin: "file" as const, backendVersion: null };
+    const source: PolicySource = {
+      current: () => ({ policy: strictestPolicy(org, local.policy), origin: "backend", backendVersion: 2, layers: { org, local } }),
+      refresh: async () => ({ kind: "skipped", reason: "test" }),
+      stop: () => {},
+    };
+    const { handle, records } = setup({ source, bundle: fixedBundle([]) });
+    expect(handle(hook("PreToolUse", runCommand("ls")))).toMatchObject({ decision: "deny" });
+    expect(records[0]?.attribution).toMatchObject({ source: "local", ruleId: "local-no-shell" });
+    expect(handle(hook("PreToolUse", writeFile()))).toMatchObject({ decision: "deny" });
+    expect(records[1]?.attribution).toMatchObject({ source: "v1_org", ruleId: "org-no-writes" });
   });
 
   test("a shadow policy only logs", () => {
