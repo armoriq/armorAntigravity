@@ -306,8 +306,23 @@ describe("staging and confirm", () => {
     expect(staged.output).toContain(change);
     const result = run(`confirm ${proposalId(staged.output)}`);
     expect(result.code).toBe(0);
-    expect(shown.at(-1)).toContain("The current policy.json cannot be read and will be replaced.");
+    expect(shown.at(-1)).toContain(`The current policy.json cannot be read. It will be moved to ${policyFile()}.broken-2026-12-30T10-00-00-000Z and replaced.`);
     expect(result.output).toContain(`Policy updated to v1: ${reason}`);
+    expect(compileAntigravityPolicy(JSON.parse(readFileSync(policyFile(), "utf8"))).ok).toBe(true);
+  });
+
+  test("reset keeps an unreadable policy.json as a private copy", () => {
+    apply("add deny run_command, write_to_file, search_web");
+    const broken = `${readFileSync(policyFile(), "utf8")}}`;
+    writeFileSync(policyFile(), broken);
+    const result = run(`confirm ${proposalId(run("reset").output)}`);
+    const copy = `${policyFile()}.broken-2026-12-30T10-00-00-000Z`;
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(`The unreadable policy.json was moved to ${copy}.`);
+    expect(shown.at(-1)).toContain(copy);
+    expect(readFileSync(copy, "utf8")).toBe(broken);
+    expect((broken.match(/"id": "policy\d"/g) ?? []).length).toBe(3);
+    expect(statSync(copy).mode & 0o777).toBe(0o600);
     expect(compileAntigravityPolicy(JSON.parse(readFileSync(policyFile(), "utf8"))).ok).toBe(true);
   });
 

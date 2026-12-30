@@ -1,7 +1,7 @@
 import { ANTIGRAVITY_TOOLS, compileAntigravityPolicy, KNOWN_PROGRAMS as PROGRAMS } from "@armorantigravity/adapter";
 import { canonicalPolicyHash, DEFAULT_POLICY_SOURCE, normalizePolicyIr, type PolicyIr, type Statement } from "@armorantigravity/core";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ConfirmDialog } from "./dialog.ts";
 
@@ -272,9 +272,10 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
       }
       if (preload) return { code: 1, output: `Not applied: ${preload} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.` };
       const changes = diff(state.ir, proposed);
+      const broken = loaded.error === null ? null : `${file}.broken-${new Date(ctx.now).toISOString().replace(/[:.]/g, "-")}`;
       const text = [
         `Apply this change to your local ArmorIQ policy (${file})?`,
-        ...(loaded.error === null ? [] : ["The current policy.json cannot be read and will be replaced."]),
+        ...(broken === null ? [] : [`The current policy.json cannot be read. It will be moved to ${broken} and replaced.`]),
         "",
         `Proposal ${visible(pending.proposalId)}: ${visible(pending.reason)}`,
         `Staged by: ${pending.stagedBy === "terminal" ? "a terminal session (an agent can also appear as one)" : "an agent or script (no terminal)"}`,
@@ -292,9 +293,14 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
       const now = readState(file).state;
       if (now.hash !== state.hash || now.version !== state.version) return { code: 1, output: "Not applied: policy.json changed while the dialog was open. Stage the change again." };
       const next: State = { ...state, version: state.version + 1, ir: proposed };
+      if (broken !== null && existsSync(file)) {
+        renameSync(file, broken);
+        chmodSync(broken, 0o600);
+      }
       writeJson(file, fileBody(next));
       if (existsSync(pendingFile)) unlinkSync(pendingFile);
-      return { code: 0, output: `Policy updated to v${next.version}: ${pending.reason}\n${changes}\nThe running daemon picks it up within a second.` };
+      const kept = broken !== null && existsSync(broken) ? `\nThe unreadable policy.json was moved to ${broken}.` : "";
+      return { code: 0, output: `Policy updated to v${next.version}: ${pending.reason}\n${changes}${kept}\nThe running daemon picks it up within a second.` };
     }
   }
 }
