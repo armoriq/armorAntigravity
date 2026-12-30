@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import sdk from "@armoriq/sdk";
+import * as sdk from "@armoriq/sdk-next/plugin";
 import {
   bucketByHour,
   changedBuckets,
