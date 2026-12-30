@@ -367,7 +367,6 @@ function quoteWords(words: readonly string[]): string {
   return words.map(quoteWord).join(" ");
 }
 
-// Commands a program runs from its own arguments: find actions, expect -c and socat addresses.
 function runsFromArgs(argv: readonly string[]): string[] {
   const name = path.basename(argv[0] ?? "");
   const args = argv.slice(1);
