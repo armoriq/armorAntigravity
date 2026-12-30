@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { checkIntent } from "../src/decision.ts";
 import { AMBIGUOUS_OUTCOME, callDigest, ownToolCall, ownToolName } from "../src/own-tools.ts";
 import { conversationKey, type ConversationRef, type PolicyView } from "../src/types.ts";
-import { harness, until } from "./helpers.ts";
+import { harness, planned, until } from "./helpers.ts";
 
 const A: ConversationRef = { surface: "cli", conversationId: "conv-a" };
 const B: ConversationRef = { surface: "cli", conversationId: "conv-b" };
@@ -28,9 +27,8 @@ describe("parallel conversations", () => {
     expect(rootA?.plan?.goal).toBe("edit docs");
     expect(rootB?.plan?.goal).toBe("run tests");
 
-    const now = Date.now();
-    expect(checkIntent({ root: rootA, token: h.tools.token(rootA), tool: "run_command", args: {}, readOnly: false, now })).toMatchObject({ kind: "deny", code: "intent_drift" });
-    expect(checkIntent({ root: rootB, token: h.tools.token(rootB), tool: "run_command", args: {}, readOnly: false, now })).toEqual({ kind: "allow", stepIndex: 0, paramMismatch: false });
+    expect(planned(rootA, h.tools.token(rootA), "run_command")).toEqual({ status: "active", check: { inPlan: false } });
+    expect(planned(rootB, h.tools.token(rootB), "run_command")).toEqual({ status: "active", check: { inPlan: true, stepIndex: 0, paramMismatch: false } });
   });
 
   test("the same conversationId on two surfaces is two conversations", async () => {
@@ -223,7 +221,7 @@ describe("subagents", () => {
     );
     const root = h.registry.root(conversationKey(CHILD));
     expect(root?.key).toBe(conversationKey(A));
-    expect(checkIntent({ root, token: h.tools.token(root), tool: "run_command", args: {}, readOnly: false, now: Date.now() })).toEqual({ kind: "allow", stepIndex: 0, paramMismatch: false });
+    expect(planned(root, h.tools.token(root), "run_command")).toEqual({ status: "active", check: { inPlan: true, stepIndex: 0, paramMismatch: false } });
   });
 
   test("a link never forms a cycle", () => {

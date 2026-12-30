@@ -1,12 +1,17 @@
 import { createPluginEdge, tick } from "@armoriq/sdk-dev/plugin";
 import { startStandIn, type StandInRequest } from "@armoriq/sdk-dev/plugin/testing";
 import { createOwnTools } from "../src/own-tools.ts";
+import { checkCall } from "../src/plan.ts";
 import { createTokenPump } from "../src/pump.ts";
-import { createRegistry } from "../src/registry.ts";
+import { createRegistry, type Conversation } from "../src/registry.ts";
 import { createSessionStores, intentKeeper } from "../src/store.ts";
-import type { AuditRow, IntentKeeper, Login, PolicyView } from "../src/types.ts";
+import type { AuditRow, IntentKeeper, Login, PolicyView, Token } from "../src/types.ts";
 
 export const LOGIN: Login = { backend: "http://backend.test", apiKey: "ak_test_x", userId: "user-1" };
+
+export function planned(root: Conversation | null, token: Token | null, tool: string) {
+  return { status: token?.status ?? null, check: root?.plan ? checkCall(root.plan.steps, tool, {}, root.stepCursor) : null };
+}
 
 export const silentLog = { info() {}, warn() {}, error() {} };
 

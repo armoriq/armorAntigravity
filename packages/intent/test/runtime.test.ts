@@ -2,10 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HookPayload } from "@armorantigravity/protocol";
-import { checkIntent } from "../src/decision.ts";
 import { INTENT_DIRECTIVE } from "../src/directive.ts";
 import { createIntentRuntime } from "../src/runtime.ts";
-import { LOGIN, permitAll, silentLog, standInKeeper } from "./helpers.ts";
+import { LOGIN, permitAll, planned, silentLog, standInKeeper } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "spike");
 const PARENT = "95c0238a-147e-4adc-942e-376c18a16f42";
@@ -69,8 +68,8 @@ describe("replay of the spike capture", () => {
     expect(rt.root({ surface: "cli", conversationId: CHILD })?.ref.conversationId).toBe(PARENT);
     expect(rt.root({ surface: "cli", conversationId: SECOND_CHILD })?.ref.conversationId).toBe(PARENT);
     const childRoot = rt.root({ surface: "cli", conversationId: CHILD });
-    expect(checkIntent({ root: childRoot, token: rt.token(childRoot), tool: "run_command", args: {}, readOnly: false, now: Date.now() })).toEqual({ kind: "allow", stepIndex: 1, paramMismatch: false });
-    expect(checkIntent({ root: childRoot, token: rt.token(childRoot), tool: "write_to_file", args: {}, readOnly: false, now: Date.now() })).toMatchObject({ code: "intent_drift" });
+    expect(planned(childRoot, rt.token(childRoot), "run_command")).toEqual({ status: "active", check: { inPlan: true, stepIndex: 1, paramMismatch: false } });
+    expect(planned(childRoot, rt.token(childRoot), "write_to_file")).toEqual({ status: "active", check: { inPlan: false } });
   });
 
   test("the revision counter resets once per user message, not once per model invocation", async () => {
