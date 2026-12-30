@@ -19,7 +19,8 @@ export type HookInput = {
 
 // Wraps the core's decide() with the session store: the daemon resolves the
 // conversation's session and root (plan, token, step cursor) and the builtin context.
-export type DecideFn = (input: { call: CoreToolCall; policy: CompiledPolicy; mode: Mode; now: number }) => Decision;
+export type RawToolCall = { readonly name: string; readonly args: Readonly<Record<string, unknown>> };
+export type DecideFn = (input: { call: CoreToolCall; raw: RawToolCall; policy: CompiledPolicy; mode: Mode; now: number }) => Decision;
 
 export type AdapterDecision =
   | Decision
@@ -225,12 +226,12 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
 
   type Judged = { decision: AdapterDecision; attribution: PolicyAttribution };
 
-  const judge = (call: MappedCall, conversationId: string, stepIdx: number, workspace: string | null, mode: Mode, now: number): Judged => {
+  const judge = (call: MappedCall, rawArgs: RawToolCall["args"], conversationId: string, stepIdx: number, workspace: string | null, mode: Mode, now: number): Judged => {
     if (!isSessionId(conversationId)) throw new Error("conversationId is empty");
     const guard = checkGuard(call, { ...options.guard, workspace });
     if (guard) return { decision: { kind: "deny", code: "builtin_protected", reason: guard.reason, ruleId: "builtin:guard_files" }, attribution: BUILTIN("builtin:guard_files") };
 
-    const local = judgeLocal(call, conversationId, stepIdx, mode, now);
+    const local = judgeLocal(call, rawArgs, conversationId, stepIdx, mode, now);
     // Monitor still enforces v1 policy (it only skips intent checks), so v2 applies in both modes;
     // signed out, the bundle is empty.
     const v2 = decideV2(options.bundle?.current() ?? null, v2CallOf(call, options.guard.home, now, options.userEmail?.(), workspace));
@@ -255,7 +256,7 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
     return { decision: decision.kind === "allow" ? local.decision : decision, attribution };
   };
 
-  const judgeLocal = (call: MappedCall, conversationId: SessionID, stepIdx: number, mode: Mode, now: number): Judged => {
+  const judgeLocal = (call: MappedCall, rawArgs: RawToolCall["args"], conversationId: SessionID, stepIdx: number, mode: Mode, now: number): Judged => {
     const active = options.policy.current();
     const segmented = (p: CompiledPolicy) => segmentedPolicy(p, { isShell: (c) => c.tool === "run_command", home: options.guard.home });
     const policy = segmented(active.policy);
@@ -265,7 +266,7 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
       tool: call.tool,
       args: call.args,
     };
-    const decision = options.decide({ call: core, policy, mode, now });
+    const decision = options.decide({ call: core, raw: { name: call.name, args: rawArgs }, policy, mode, now });
     const originOf = (d: AdapterDecision): PolicyOrigin => {
       const { layers } = active;
       if (!layers || (d.kind !== "deny" && d.kind !== "hold")) return active.origin;
@@ -307,9 +308,10 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
     const { payload, mode } = hook;
     if (payload.event !== "PreToolUse") return NO_OPINION;
     const call = mapToolCall(payload.toolCall, options.map);
+    const rawArgs = isRecord(payload.toolCall.args) ? payload.toolCall.args : {};
     let judged: Judged;
     try {
-      judged = judge(call, payload.conversationId, payload.stepIdx, payload.workspacePaths[0] ?? null, mode, hook.receivedAt);
+      judged = judge(call, rawArgs, payload.conversationId, payload.stepIdx, payload.workspacePaths[0] ?? null, mode, hook.receivedAt);
     } catch (error) {
       log.error("decision failed", { tool: call.name, error: String(error) });
       judged = { decision: mode === "enforce" ? internalError(error) : { kind: "allow", stepIndex: null, paramMismatch: false }, attribution: BUILTIN("builtin:internal_error") };
@@ -343,7 +345,7 @@ export function createDecisionHandler(options: DecisionHandlerOptions): (hook: H
       conversationId: payload.conversationId,
       stepIdx: payload.stepIdx,
       call,
-      rawArgs: isRecord(payload.toolCall.args) ? payload.toolCall.args : {},
+      rawArgs,
       policyName: attribution.v2?.policyName ?? "MCP server review",
       ruleId: decision.ruleId,
       reason: decision.reason,

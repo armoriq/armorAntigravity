@@ -1,5 +1,5 @@
 import { BUILTIN_MCP_SERVERS, mcpPart, resolveMcpCall, type McpTarget } from "@armorantigravity/adapter";
-import { FILE_PATH_ARGUMENTS, planFromStated, planHashOf, type StatedStep } from "@armoriq/sdk-dev/plugin";
+import { FILE_PATH_ARGUMENTS, planFromStated, planHashOf, type BuiltPlan, type StatedStep } from "@armoriq/sdk-dev/plugin";
 import { coercePlanArgs, isPlainObject, mcpPlanName, planToolName, tryJson } from "./plan.ts";
 import type { Draft, PlanStep } from "./types.ts";
 
@@ -16,6 +16,8 @@ export const BUILTIN_ARGS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const PATH_ARGUMENTS: ReadonlySet<string> = new Set([...FILE_PATH_ARGUMENTS, "TargetFile", "Path", "AbsolutePath"]);
+
+const FIX_PATH = "File paths must match the plan exactly. Use the planned path, or call register_intent_plan with the exact path, then retry.";
 
 const UI_ARGS: ReadonlySet<string> = new Set(["toolAction", "toolSummary"]);
 const BINDINGS: readonly string[] = ["lit", "free", "deferred"];
@@ -96,6 +98,45 @@ export function callScope(name: string, rawArgs: unknown, known: ReadonlySet<str
   const mcp = resolveMcpCall(name, rawArgs, known);
   if (mcp) return { mcp: mcp.target.server, tool: mcp.target.tool, arguments: strip(mcp.args) };
   return { mcp: BUILTIN_SERVER, tool: planToolName(name), arguments: strip(isPlainObject(rawArgs) ? rawArgs : {}) };
+}
+
+function pathsOf<T>(args: Readonly<Record<string, T>> | undefined): Record<string, T> {
+  return Object.fromEntries(Object.entries(args ?? {}).filter(([name]) => PATH_ARGUMENTS.has(name)));
+}
+
+function litOf(binding: object | undefined): string | undefined {
+  return binding && "lit" in binding ? JSON.stringify(binding.lit) : undefined;
+}
+
+function namedPaths(paths: readonly (readonly [string, unknown])[]): string {
+  return paths.map(([name, value]) => `${name} ${JSON.stringify(value)}`).join(", ");
+}
+
+function notPlanned(scope: CallScope, name: string, planned: readonly string[]): string {
+  const said = `${scope.tool} ${name} ${JSON.stringify(scope.arguments[name])}`;
+  if (planned.length === 0) return `${said} is not in the plan, which states no ${name} for ${scope.tool}. ${FIX_PATH}`;
+  if (planned.length === 1) return `${said} is not the plan's exact path ${planned[0]}. ${FIX_PATH}`;
+  return `${said} is not one of the plan's exact paths for ${scope.tool}: ${planned.join(", ")}. ${FIX_PATH}`;
+}
+
+export function pathDrift(stated: BuiltPlan, scope: CallScope, stepIndex: number): string | null {
+  const step = stated.steps[stepIndex];
+  if (!step) return null;
+  const sent = Object.entries(pathsOf(scope.arguments));
+  if (step.mcp !== BUILTIN_SERVER) {
+    for (const [name, value] of sent) {
+      const binding: object | undefined = step.arguments[name];
+      const lit = litOf(binding);
+      if (!binding || (lit !== undefined && lit !== JSON.stringify(value))) return notPlanned(scope, name, lit === undefined ? [] : [lit]);
+    }
+    return null;
+  }
+  const [first] = sent;
+  if (!first) return null;
+  if (new Set(sent.map(([, value]) => JSON.stringify(value))).size > 1) return `${scope.tool} sends two different file paths (${namedPaths(sent)}). ${FIX_PATH}`;
+  const steps = stated.steps.filter((s) => s.mcp === step.mcp && s.tool === step.tool);
+  const planned = [...new Set(steps.flatMap((s) => Object.values(pathsOf(s.arguments)).flatMap((b: object) => litOf(b) ?? [])))];
+  return planned.includes(JSON.stringify(first[1])) ? null : notPlanned(scope, first[0], planned);
 }
 
 export function parsePlan(raw: unknown, revision: number, messageId: string, known: ReadonlySet<string> = new Set()): ParsePlanResult {

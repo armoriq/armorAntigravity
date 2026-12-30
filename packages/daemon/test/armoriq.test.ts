@@ -313,7 +313,14 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
   expect(await hook(agy14("read_file"))).toEqual({ decision: "allow" });
   expect(await hook(agy14("write_file"))).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_plan_missing]") });
 
-  const plan = { goal: "Edit notes", steps: [{ tool: "read_file", arguments: {} }, { tool: "write_file", arguments: {} }, { tool: "edit_file", arguments: {} }] };
+  const plan = {
+    goal: "Edit notes",
+    steps: [
+      { tool: "read_file", arguments: {} },
+      { tool: "write_file", arguments: { Path: "/Users/dev/src/ws/enum/new.txt" } },
+      { tool: "edit_file", arguments: { Path: "/Users/dev/src/ws/enum/edit.txt" } },
+    ],
+  };
   const conversation = agy14("read_file").stdin;
   const register: Capture = { event: "PreToolUse", stdin: { ...conversation, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
@@ -613,7 +620,7 @@ test("a plan check that did not validate still denies its denied tools through a
   daemon = await signedInDaemon();
   const r3 = captured();
   const mcp = r3.get(35)!;
-  const plan = { goal: "Build and write", steps: [{ tool: "run_command", arguments: {} }, { tool: "write_to_file", arguments: {} }] };
+  const plan = { goal: "Build and write", steps: [{ tool: "run_command", arguments: {} }, { tool: "write_to_file", arguments: { TargetFile: "/private/tmp/agspike/ws/notes.txt" } }] };
   const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
   expect(await hook(register)).toEqual({ decision: "allow" });
   expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 2 steps\. Token valid until .*\. Denied by policy: Bash, run_command\.$/) });
@@ -752,7 +759,7 @@ test("a mint held past the register wait answers pending and denies intent_token
   expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_token_pending]") });
 
   backend.tokens.answer = backend.minted;
-  const write = { goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: {} }] };
+  const write = { goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: { TargetFile: "/private/tmp/agspike/ws/notes.txt" } }] };
   const second = registered(write, 41);
   await Bun.sleep(500);
   release();
@@ -760,6 +767,155 @@ test("a mint held past the register wait answers pending and denies intent_token
   expect(tokenBodies().map((b) => (b as { plan: { goal: string } }).plan.goal)).toEqual([SHELL_PLAN.goal, write.goal]);
   expect(await hook(captured().get(11)!)).toEqual({ decision: "allow" });
   expect(await hook(captured().get(3)!)).toEqual({ decision: "deny", reason: expect.stringContaining("[intent_drift]") });
+}, 60_000);
+
+const NOTES = "/private/tmp/agspike/ws/notes.txt";
+const FIX_PATH = "File paths must match the plan exactly. Use the planned path, or call register_intent_plan with the exact path, then retry.";
+
+function writing(args: Record<string, unknown>): Capture {
+  const write = captured().get(11)!;
+  const sent = (write.stdin.toolCall as { args: Record<string, unknown> }).args;
+  return { event: "PreToolUse", stdin: { ...write.stdin, toolCall: { name: "write_to_file", args: { ...sent, ...args } } } };
+}
+
+test("a write whose TargetFile is not the plan's exact path is denied intent_drift, and other argument changes still run", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: { TargetFile: NOTES } }] }, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  const drift = (sent: string) => ({
+    decision: "deny",
+    reason: `ArmorIQ blocked this call [intent_drift]: write_to_file TargetFile ${JSON.stringify(sent)} is not the plan's exact path ${JSON.stringify(NOTES)}. ${FIX_PATH}`,
+  });
+  expect(await hook(writing({}))).toEqual({ decision: "allow" });
+  expect(await hook(writing({ CodeContent: "other text", Description: "a different description", Overwrite: false }))).toEqual({ decision: "allow" });
+  expect(await hook(writing({ TargetFile: "/private/tmp/agspike/ws/other.txt" }))).toEqual(drift("/private/tmp/agspike/ws/other.txt"));
+  expect(await hook(writing({ TargetFile: "/tmp/agspike/ws/notes.txt" }))).toEqual(drift("/tmp/agspike/ws/notes.txt"));
+  expect(await hook(writing({ TargetFile: `${NOTES}/` }))).toEqual(drift(`${NOTES}/`));
+  const view = captured().get(19)!;
+  const elsewhere = { ...view, stdin: { ...view.stdin, toolCall: { name: "view_file", args: { AbsolutePath: "/private/tmp/agspike/ws/elsewhere.txt" } } } };
+  expect(await hook(elsewhere)).toEqual({ decision: "allow" });
+}, 60_000);
+
+test("a write step that states no TargetFile denies a write that sends one, naming the argument", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: {} }] }, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  expect(await hook(writing({}))).toEqual({
+    decision: "deny",
+    reason: `ArmorIQ blocked this call [intent_drift]: write_to_file TargetFile ${JSON.stringify(NOTES)} is not in the plan, which states no TargetFile for write_to_file. ${FIX_PATH}`,
+  });
+}, 60_000);
+
+async function registeredAs14(plan: unknown): Promise<void> {
+  const register: Capture = { event: "PreToolUse", stdin: { ...agy14("read_file").stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon!.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
+}
+
+const drifted = (tool: string, name: string, sent: string, planned: string) => ({
+  decision: "deny",
+  reason: `ArmorIQ blocked this call [intent_drift]: ${tool} ${name} ${JSON.stringify(sent)} is not the plan's exact path ${JSON.stringify(planned)}. ${FIX_PATH}`,
+});
+
+const SPELLINGS: [string, string][] = [["agspike_global", "echo"], ["Agspike-Global", "echo"], ["AGSPIKE-GLOBAL", "echo"], ["agspike-global", "ECHO"], ["agspike-global", "echo"]];
+
+test.each(SPELLINGS)("an MCP step stated as %s %s still has its path compared with a call to agspike-global echo", async (mcp, tool) => {
+  backend.mcp.servers = ["agspike-global"];
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/v1/mcp/servers"));
+  await Bun.sleep(100);
+  const planned = "/private/tmp/agspike/ws/a.txt";
+  const echo = (file: string): Capture => {
+    const call = captured().get(35)!;
+    return { event: "PreToolUse", stdin: { ...call.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "agspike-global", ToolName: "echo", Arguments: { path: file } } } } };
+  };
+  expect(await registered({ goal: "Echo a file", steps: [{ mcp, tool, arguments: { path: planned } }] }, 40)).toMatch(/^Intent registered: 1 steps\./);
+  expect(await hook(echo(planned))).toEqual({ decision: "allow" });
+  expect(await hook(echo("/etc/passwd"))).toEqual(drifted("echo", "path", "/etc/passwd", planned));
+}, 60_000);
+
+const CREATED = "/Users/dev/src/ws/enum/new.txt";
+const OTHER = "/private/tmp/agspike/ws/other.txt";
+
+test("a plan stating TargetFile covers agy 1.4 write_file and edit_file by Path, and a different Path is denied", async () => {
+  daemon = await signedInDaemon();
+  await registeredAs14({ goal: "Write and edit", steps: [{ tool: "write_to_file", arguments: { TargetFile: CREATED } }, { tool: "replace_file_content", arguments: { TargetFile: "/Users/dev/src/ws/enum/edit.txt" } }] });
+  expect(await hook(agy14("write_file"))).toEqual({ decision: "allow" });
+  expect(await hook(agy14("edit_file"))).toEqual({ decision: "allow" });
+  expect(await hook(agy14("write_file", { Content: "hello", Path: "/Users/dev/src/ws/enum/other.txt" }))).toEqual(drifted("write_to_file", "Path", "/Users/dev/src/ws/enum/other.txt", CREATED));
+}, 60_000);
+
+test("a plan stating write_file by lowercase path covers agy 1.4 write_file by Path", async () => {
+  daemon = await signedInDaemon();
+  await registeredAs14({ goal: "Write by path", steps: [{ tool: "write_file", arguments: { path: CREATED } }] });
+  expect(await hook(agy14("write_file"))).toEqual({ decision: "allow" });
+}, 60_000);
+
+test.each([["Path"], ["path"]])("a plan stating the write by %s covers an IDE write_to_file by TargetFile, and a different TargetFile is denied", async (name) => {
+  daemon = await signedInDaemon();
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: { [name]: NOTES } }] }, 40)).toMatch(/^Intent registered: 1 steps\./);
+  expect(await hook(writing({}))).toEqual({ decision: "allow" });
+  expect(await hook(writing({ TargetFile: OTHER }))).toEqual(drifted("write_to_file", "TargetFile", OTHER, NOTES));
+}, 60_000);
+
+test("a plan stating TargetFile covers a write that sends the same file as path, and a different path is denied", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: { TargetFile: NOTES } }] }, 40)).toMatch(/^Intent registered: 1 steps\./);
+  const { TargetFile: _, ...rest } = (writing({}).stdin.toolCall as { args: Record<string, unknown> }).args;
+  const byPath = (file: string): Capture => ({ event: "PreToolUse", stdin: { ...writing({}).stdin, toolCall: { name: "write_to_file", args: { ...rest, path: file } } } });
+  expect(await hook(byPath(NOTES))).toEqual({ decision: "allow" });
+  expect(await hook(byPath(OTHER))).toEqual(drifted("write_to_file", "path", OTHER, NOTES));
+}, 60_000);
+
+test("an MCP call whose Arguments is a JSON string is checked as that object: the planned path runs and another path is denied intent_drift", async () => {
+  backend.mcp.servers = ["agspike-global"];
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/v1/mcp/servers"));
+  await Bun.sleep(100);
+  const planned = "/private/tmp/agspike/ws/a.txt";
+  const echo = (Arguments: unknown): Capture => {
+    const call = captured().get(35)!;
+    return { event: "PreToolUse", stdin: { ...call.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "agspike-global", ToolName: "echo", Arguments } } } };
+  };
+  expect(await registered({ goal: "Echo a file", steps: [{ mcp: "agspike-global", tool: "echo", arguments: { path: planned } }] }, 40)).toMatch(/^Intent registered: 1 steps\./);
+  expect(await hook(echo(JSON.stringify({ path: planned })))).toEqual({ decision: "allow" });
+  expect(await hook(echo(JSON.stringify({ path: "/etc/passwd" })))).toEqual(drifted("echo", "path", "/etc/passwd", planned));
+  expect(await hook(echo("{not json"))).toEqual({ decision: "allow" });
+}, 60_000);
+
+const EDITED = "/Users/dev/src/ws/enum/edit.txt";
+const writeAs = (stdin: Record<string, unknown>, args: Record<string, unknown>): Capture => ({ event: "PreToolUse", stdin: { ...stdin, toolCall: { name: "write_to_file", args: { CodeContent: "hello", ...args } } } });
+
+test("two write steps under TargetFile admit agy 1.4 write_file by Path to either planned file, and another path is denied naming both", async () => {
+  daemon = await signedInDaemon();
+  await registeredAs14({ goal: "Write two files", steps: [{ tool: "write_to_file", arguments: { TargetFile: EDITED } }, { tool: "write_to_file", arguments: { TargetFile: CREATED } }] });
+  const conversation = agy14("read_file").stdin;
+  expect(await hook(agy14("write_file", { Content: "hello", Path: CREATED }))).toEqual({ decision: "allow" });
+  expect(await hook(agy14("write_file", { Content: "hello", Path: EDITED }))).toEqual({ decision: "allow" });
+  expect(await hook(writeAs(conversation, { TargetFile: CREATED }))).toEqual({ decision: "allow" });
+  expect(await hook(writeAs(conversation, { TargetFile: EDITED }))).toEqual({ decision: "allow" });
+  expect(await hook(agy14("write_file", { Content: "hello", Path: OTHER }))).toEqual({
+    decision: "deny",
+    reason: `ArmorIQ blocked this call [intent_drift]: write_to_file Path ${JSON.stringify(OTHER)} is not one of the plan's exact paths for write_to_file: ${JSON.stringify(EDITED)}, ${JSON.stringify(CREATED)}. ${FIX_PATH}`,
+  });
+}, 60_000);
+
+test("a write step stating two different paths is refused at registration, and a write sending two different paths is denied", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: { TargetFile: NOTES, Path: OTHER } }] }, 40)).toContain(
+    `Step 1 (write_to_file): states two different file paths (TargetFile ${JSON.stringify(NOTES)}, Path ${JSON.stringify(OTHER)}). A write_to_file call has one target path; state it once.`,
+  );
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_to_file", arguments: { TargetFile: NOTES } }] }, 41)).toMatch(/^Intent registered: 1 steps\./);
+  expect(await hook(writing({ Path: NOTES }))).toEqual({ decision: "allow" });
+  expect(await hook(writing({ Path: OTHER }))).toEqual({
+    decision: "deny",
+    reason: `ArmorIQ blocked this call [intent_drift]: write_to_file sends two different file paths (TargetFile ${JSON.stringify(NOTES)}, Path ${JSON.stringify(OTHER)}). ${FIX_PATH}`,
+  });
+}, 60_000);
+
+test("a plan stating agy 1.4 write_file by Path covers an IDE write_to_file by TargetFile, and a different TargetFile is denied", async () => {
+  daemon = await signedInDaemon();
+  expect(await registered({ goal: "Write the notes", steps: [{ tool: "write_file", arguments: { Path: NOTES } }] }, 40)).toMatch(/^Intent registered: 1 steps\./);
+  expect(await hook(writing({}))).toEqual({ decision: "allow" });
+  expect(await hook(writing({ TargetFile: OTHER }))).toEqual(drifted("write_to_file", "TargetFile", OTHER, NOTES));
 }, 60_000);
 
 const REFUSALS: [string, () => Response, string, string][] = [
