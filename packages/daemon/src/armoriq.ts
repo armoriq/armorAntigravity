@@ -23,7 +23,6 @@ import {
 import { DEFAULT_POLICY_SOURCE, toAuditRow, type AuditStatus, type Capability, type CompiledPolicy, type Decision, type Session as CoreSession, type SessionID, type ToolCall as CoreToolCall } from "@armorantigravity/core";
 import { callIdOf, createAgySource, evidencePlugin, type EvidenceRecorder } from "@armorantigravity/evidence";
 import {
-  AGENT_ID,
   conversationKey,
   createIntentRuntime,
   createSessionStores,
@@ -50,7 +49,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { DaemonContext, DaemonPlugin, HookContext, PluginRegistration } from "./plugin.ts";
 import { loginBinding, type AuthState, type FailClosed } from "./auth.ts";
-import { createHoldResolver, type SignedPlan } from "./hold.ts";
+import { approvedServers, createHoldResolver, type HoldSession } from "./hold.ts";
 import type { ReadyEdge } from "./edge.ts";
 import { createKeeperRunner } from "./keeper.ts";
 import type { Reachability } from "./reachability.ts";
@@ -159,6 +158,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     void mcpGate.sync();
   };
 
+  const knownMcpServers = () => [...mcpGate.statuses().keys(), ...configuredMcpServers()];
   const stores = createSessionStores();
   const keeper = createKeeperRunner({ stores, edges: ctx.edges, auth, log });
   const currentKeeper = (): IntentKeeper | null => {
@@ -171,7 +171,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     keeper: currentKeeper,
     mode: () => auth.mode(),
     policy: () => policyView(policy.current().policy),
-    knownMcpServers: () => [...mcpGate.statuses().keys(), ...configuredMcpServers()],
+    knownMcpServers,
     // Intent rows come from the plugin's own MCP tools.
     audit: (row) => recorder.audit({ ...row, capability: "mcp" }, { surface: surfaceOf(runtime, row.session_id) }),
     log,
@@ -324,15 +324,17 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     };
   };
 
+  const approved = approvedServers(path.join(ctx.paths.dataDir, "approvals"), log);
   const builtin = { armoriqDir: ctx.paths.armoriqDir, ownTools: new Set<string>(OWN_TOOLS), shadowedTools: new Set<string>() };
   const guard = { home, protectedPaths: guardPaths(home) };
   // createCoreDecide resolves a session from the conversationId alone, but intent keys plans by surface too,
   // so each surface gets its own handler.
-  const signedPlan = (surface: Surface, conversationId: string): SignedPlan | null => {
-    const root = runtime.root({ surface, conversationId });
-    const token = runtime.token(root);
-    if (!root?.plan || token?.status !== "active" || !token.jwt) return null;
-    return { planId: token.planId, jwt: token.jwt };
+  const holdSession = (surface: Surface, conversationId: string): HoldSession | null => {
+    const login = auth.uploadLogin();
+    const edge = login ? ctx.edges.for(login) : null;
+    if (!login || !edge) return null;
+    const ref = runtime.root({ surface, conversationId })?.ref ?? { surface, conversationId };
+    return { edge, store: stores.for(edge.loginTag, ref.surface), sessionId: ref.conversationId, userEmail: login.email };
   };
   const handlers = new Map<Surface, (hook: HookInput) => HookResponse | Promise<HookResponse>>();
   const handlerFor = (surface: Surface) => {
@@ -348,7 +350,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
         log,
         onDecision: (record) => onDecision(surface, record),
         orgMonitor: () => auth.orgMonitor(),
-        resolveHold: createHoldResolver({ access, plan: (id) => signedPlan(surface, id), agentId: AGENT_ID, builtinServer: AGENT_ID, log }),
+        resolveHold: createHoldResolver({ session: (id) => holdSession(surface, id), knownServers: () => new Set(knownMcpServers()), approved, log }),
       });
       handlers.set(surface, handler);
     }

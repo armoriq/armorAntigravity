@@ -57,6 +57,7 @@ function stubBackend() {
   const tokens: { answer: (req: Request) => Response | Promise<Response> } = { answer: minted };
   const delegation = { delayMs: 0 };
   const revocation = { held: Promise.resolve() };
+  const check: { delayMs: number; answer: (body: unknown) => Response | Promise<Response> } = { delayMs: 0, answer: () => Response.json({ allowed: false, enforcementAction: "hold", reason: "approval_required", approval: { delegationId: "req-wiring-1" } }) };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -90,6 +91,10 @@ function stubBackend() {
         return Response.json({ trustId: "trust-wiring-1", delta: "delta", jwt_token: "jwt-child" });
       }
       if (route === "POST /v1/trust/revoke") return revocation.held.then(() => Response.json({ revoked: true }));
+      if (route === "POST /v1/check") {
+        await Bun.sleep(check.delayMs);
+        return check.answer(json);
+      }
       if (route === "POST /v1/audit") {
         const rows = isRows(json) ? json.rows : [];
         return Response.json({ written: rows.length, failures: [] });
@@ -101,7 +106,7 @@ function stubBackend() {
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, delegation, revocation, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, delegation, revocation, check, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -489,7 +494,7 @@ test("a Quiet workspace: every captured call runs, nothing reaches the agent, an
     ]),
   );
   expect(rows.find((r) => r.tool === "search_web")?.would_be_reason).toContain("org-no-web-search");
-  expect(backend.seen.some((r) => r.path === "/iap/sdk/enforce" || r.path === "/v1/tokens")).toBe(false);
+  expect(backend.seen.filter((r) => ["/v1/check", "/v1/tokens", "/iap/sdk/enforce"].includes(r.path) || r.path.startsWith("/delegation/"))).toEqual([]);
 }, 60_000);
 
 test("a Block workspace: an MCP call the user approves at the prompt runs, and its row has no would_be", async () => {
@@ -840,4 +845,107 @@ test("a mint for the old login still in flight at a login change is revoked unde
     ["/v1/trust/revoke", "ak_test_wiring", "armorantigravity login changed"],
   ]);
   expect(await hook(captured().get(3)!)).toEqual({ decision: "allow" });
+}, 60_000);
+
+const APPROVAL = "  approvalDefaults: {approvers: 1, roles: [admin]}\n";
+const HELD_PREFIX = 'ArmorIQ blocked this call until it is approved [approval_required]: ArmorIQ policy "Ask first" holds run_command for approval';
+const checkBodies = () => backend.seen.filter((r) => r.path === "/v1/check").map((r) => r.body as Record<string, unknown>);
+
+async function heldShellDaemon(): Promise<Capture> {
+  backend.bundle.now = v2Bundle("Ask first", "      run_command: hold\n", APPROVAL);
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/bundle"));
+  await Bun.sleep(100);
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  return captured().get(3)!;
+}
+
+test("a v2 hold is checked through /v1/check with the store token as armorantigravity, and the retry carries the approval until it runs", async () => {
+  const shell = await heldShellDaemon();
+  expect(await hook(shell)).toEqual({ decision: "deny", reason: `${HELD_PREFIX} (approval_required). Approval request req-wiring-1 is waiting for another member; retry after it is approved.` });
+  const first = backend.seen.find((r) => r.path === "/v1/check");
+  expect([first?.headers.get("x-api-key"), first?.body]).toEqual([
+    "ak_test_wiring",
+    { token: "jwt", mcp: "antigravity", tool: "run_command", arguments: { CommandLine: "echo hello-from-shell", Cwd: "/private/tmp/agspike/ws", WaitMsBeforeAsync: 10000 }, session_id: shell.stdin.conversationId, user_email: "dev@example.com", agent_id: "armorantigravity" },
+  ]);
+
+  backend.check.answer = () => Response.json({ allowed: true, enforcementAction: "allow" });
+  expect(await hook(shell)).toEqual({ decision: "allow" });
+  expect(checkBodies()[1]?.delegation_id).toBe("req-wiring-1");
+
+  backend.check.answer = () => Response.json({ allowed: false, enforcementAction: "block", reason: "Approval was rejected" });
+  expect(await hook(shell)).toEqual({ decision: "deny", reason: 'ArmorIQ blocked this call [policy_forbid]: ArmorIQ policy "Ask first" blocks run_command: Approval was rejected' });
+  backend.check.answer = () => Response.json({ error: "internal" }, { status: 500 });
+  expect(await hook(shell)).toEqual({ decision: "deny", reason: `${HELD_PREFIX} (approval check failed). The ArmorIQ backend did not answer the approval check (ArmorIQ check answered 500); retry later.` });
+  backend.check.answer = () => Response.json({ error: "quota_exceeded" }, { status: 402 });
+  expect(await hook(shell)).toEqual({ decision: "deny", reason: `${HELD_PREFIX} (billing_blocked). The ArmorIQ workspace is over its quota; retry after billing is resolved.` });
+  backend.check.answer = () => Response.json({}, { status: 429, headers: { "retry-after": "7" } });
+  expect(await hook(shell)).toEqual({ decision: "deny", reason: `${HELD_PREFIX} (rate limited). ArmorIQ asked to retry the approval check in 7 s.` });
+  expect(checkBodies()).toHaveLength(6);
+  expect(backend.seen.filter((r) => r.path === "/iap/sdk/enforce" || r.path.startsWith("/delegation/"))).toEqual([]);
+}, 60_000);
+
+test("the held-call check runs on the 8 s command budget: a 4 s answer arrives and a 9 s one keeps the hold", async () => {
+  const shell = await heldShellDaemon();
+  backend.check.delayMs = 4_000;
+  const slow = await timed(hook(shell));
+  expect(slow.value).toEqual({ decision: "deny", reason: `${HELD_PREFIX} (approval_required). Approval request req-wiring-1 is waiting for another member; retry after it is approved.` });
+  expect(slow.ms).toBeGreaterThanOrEqual(4_000);
+
+  backend.check.delayMs = 9_000;
+  const late = await timed(hook(shell));
+  expect(late.value).toEqual({ decision: "deny", reason: expect.stringMatching(/^ArmorIQ blocked this call until it is approved \[approval_required\]: .* \(approval check failed\)\. The ArmorIQ backend did not answer the approval check/) });
+  expect(late.ms).toBeGreaterThanOrEqual(8_000);
+  expect(late.ms).toBeLessThan(9_000);
+}, 60_000);
+
+const REVIEWED = ["echo", "ping"].map((name) => ({ name, server: "agspike-global", reviewRequired: true, schemaHash: null, capabilities: [] }));
+const REVIEW_PLAN = { goal: "Echo and ping", steps: [{ mcp: "agspike-global", tool: "echo", arguments: { text: "mcp-ping" } }, { mcp: "agspike-global", tool: "ping", arguments: {} }] };
+const allowCheck = () => Response.json({ allowed: true, enforcementAction: "allow" });
+
+async function reviewDaemon(rules: string): Promise<{ echo: Capture; ping: Capture }> {
+  const bundle = v2Bundle("Ask first", rules, APPROVAL);
+  backend.bundle.now = { ...bundle, agents: bundle.agents.map((a) => ({ ...a, tools: REVIEWED })) };
+  backend.mcp.servers = ["agspike-global"];
+  daemon = await signedInDaemon();
+  await until(() => backend.seen.some((r) => r.path === "/v1/policy/bundle") && backend.seen.some((r) => r.path === "/v1/mcp/servers"));
+  await Bun.sleep(100);
+  expect(await registered(REVIEW_PLAN, 40)).toMatch(/^Intent registered: 2 steps\. Token valid until /);
+  const echo = captured().get(35)!;
+  const toolCall = { name: "call_mcp_tool", args: { ServerName: "agspike-global", ToolName: "ping", Arguments: {} } };
+  return { echo, ping: { ...echo, stdin: { ...echo.stdin, stepIdx: 11, toolCall } } };
+}
+
+test("an MCP server under review that a v2 policy also holds: an allow nothing filed keeps the hold, and the allow that spends its approval runs and stands for the server", async () => {
+  const { echo, ping } = await reviewDaemon("      echo: hold\n");
+  const prefix = 'ArmorIQ blocked this call until it is approved [approval_required]: ArmorIQ policy "Ask first" holds call_mcp_tool for approval';
+  backend.check.answer = allowCheck;
+  expect(await hook(echo)).toEqual({ decision: "deny", reason: `${prefix} (approval not confirmed). Approve the MCP server or this call in the console, then retry.` });
+  backend.check.answer = () => Response.json({ allowed: false, enforcementAction: "hold", reason: "approval_required", approval: { delegationId: "req-wiring-1" } });
+  expect(await hook(echo)).toEqual({ decision: "deny", reason: `${prefix} (approval_required). Approval request req-wiring-1 is waiting for another member; retry after it is approved.` });
+  backend.check.answer = allowCheck;
+  expect(await hook(echo)).toEqual({ decision: "allow" });
+  expect(await hook(echo)).toEqual({ decision: "allow" });
+  expect(await hook(ping)).toEqual({ decision: "allow" });
+  expect(checkBodies().map((b) => [b.mcp, b.tool, b.arguments, b.delegation_id ?? null])).toEqual([
+    ["agspike-global", "echo", { text: "mcp-ping" }, null],
+    ["agspike-global", "echo", { text: "mcp-ping" }, null],
+    ["agspike-global", "echo", { text: "mcp-ping" }, "req-wiring-1"],
+    ["agspike-global", "echo", { text: "mcp-ping" }, null],
+    ["agspike-global", "ping", {}, null],
+  ]);
+}, 60_000);
+
+test("a review call that filed nothing stays held on an allow until an approval for its server is confirmed in the conversation", async () => {
+  const { echo, ping } = await reviewDaemon("      run_command: hold\n");
+  backend.check.answer = () => Response.json({ allowed: false, enforcementAction: "hold", reason: "approval_required", approval: { delegationId: "req-wiring-1" } });
+  expect(await hook(echo)).toEqual({ decision: "deny", reason: expect.stringContaining("Approval request req-wiring-1") });
+  backend.check.answer = async (body) => {
+    await Bun.sleep((body as { tool?: string }).tool === "ping" ? 500 : 1_500);
+    return allowCheck();
+  };
+  const [spent, unfiled] = await Promise.all([hook(echo), hook(ping)]);
+  expect(spent).toEqual({ decision: "allow" });
+  expect(unfiled).toEqual({ decision: "deny", reason: 'ArmorIQ blocked this call until it is approved [approval_required]: ArmorIQ policy "MCP server review" holds call_mcp_tool for approval (approval not confirmed). Approve the MCP server or this call in the console, then retry.' });
+  expect(await hook(ping)).toEqual({ decision: "allow" });
 }, 60_000);
