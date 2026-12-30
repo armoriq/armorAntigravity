@@ -18,6 +18,7 @@ export type ShellSegment = {
   readonly stdin: boolean;
   // True when its stdin is a pipe, a file or a heredoc: an interpreter here runs that as code.
   readonly input: boolean;
+  readonly heredoc: boolean;
   readonly wrapped: boolean;
   // Directory the segment runs in, tracked through `cd`; null when unknown.
   readonly cwd: string | null;
@@ -287,18 +288,19 @@ export function lex(command: string): Token[] | null {
   return tokens;
 }
 
-type Simple = { argv: string[]; redirects: string[]; input: boolean };
+type Simple = { argv: string[]; redirects: string[]; input: boolean; heredoc: boolean };
 
 function simpleCommands(tokens: readonly Token[]): Simple[] {
-  const commands: Simple[] = [{ argv: [], redirects: [], input: false }];
+  const commands: Simple[] = [{ argv: [], redirects: [], input: false, heredoc: false }];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const current = commands[commands.length - 1];
     if (!token || !current) continue;
     if (token.kind === "word") current.argv.push(token.word);
-    else if (SEPARATOR.test(token.op)) commands.push({ argv: [], redirects: [], input: token.op === "|" });
+    else if (SEPARATOR.test(token.op)) commands.push({ argv: [], redirects: [], input: token.op === "|", heredoc: false });
     else {
       if (/^\d*<(?!&)/.test(token.op)) current.input = true;
+      if (/^\d*<<(?!<)/.test(token.op)) current.heredoc = true;
       const next = tokens[i + 1];
       if (!/&(\d|-)/.test(token.op) && next?.kind === "word") {
         i++;
@@ -482,7 +484,7 @@ function parseAt(command: string, cwd: string | null, home: string, vars: Map<st
     if (name === "cd" || name === "pushd") base = changeDir(argv.slice(1), base, home);
     // popd returns to a directory this parser no longer knows.
     if (name === "popd") base = null;
-    segments.push({ argv, raw, redirects, stdin, input: simple.input, cwd: base, wrapped: outer || wrapped });
+    segments.push({ argv, raw, redirects, stdin, input: simple.input, heredoc: simple.heredoc, cwd: base, wrapped: outer || wrapped });
 
     for (const inner of [...launched, ...runsFromArgs(argv)]) {
       const parsed = parseAt(inner, base, home, vars, depth + 1, true);

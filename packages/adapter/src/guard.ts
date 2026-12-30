@@ -34,6 +34,7 @@ const READ_ONLY = new Set(["", "status", "version", "--version", "help", "--help
 const READ_ONLY_POLICY = new Set(["list", "view", "help"]);
 const COPIERS = new Set(["cp", "ln", "mv", "install", "rsync", "ditto", "dd", "cat", "tee", "scp", "tar", "zip", "cpio", "link"]);
 const SOURCERS = new Set([".", "source"]);
+const SHELL_NAMES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const DYNAMIC = /\$\{[^}]*\}|\$\([^)]*\)|\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])|`[^`]*`/;
 
 const isShimWord = (word: string): boolean => {
@@ -143,11 +144,18 @@ function textRunsShim(text: string): boolean {
   return false;
 }
 
+function readsUnknownScript(seg: ShellSegment, mention: boolean): boolean {
+  const words = seg.argv;
+  if (!SHELL_NAMES.has(path.basename(words[0] ?? "")) || isShellWithScript(words) || words.slice(1).some((w) => !w.startsWith("-"))) return false;
+  return seg.heredoc ? mention : seg.input || mention;
+}
+
 function segmentRunsShim(seg: ShellSegment, home: string, mention: boolean): boolean {
   const words = seg.argv;
   if (words.length === 0) return false;
   const program = path.basename(words[0] ?? "");
   if (program === "alias") return words.slice(1).some((w) => w.includes("=") && runsPolicyConfirm(w.slice(w.indexOf("=") + 1), home, seg.cwd));
+  if (readsUnknownScript(seg, mention)) return true;
   if (COPIERS.has(program) && words.slice(1).some((w) => namesShim(w, seg.cwd, home))) return true;
   const at = shimAt(words, home, mention);
   if (at >= 0) {
