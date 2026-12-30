@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "bun:test";
 import { nativeConfirmDialog } from "../src/dialog.ts";
 
@@ -27,6 +28,19 @@ describe("nativeConfirmDialog", () => {
     [reply(null, "", "", Object.assign(new Error("spawn osascript ENOENT"), { code: "ENOENT" })), "unavailable"],
   ])("macOS result %#", ({ spawn }, expected) => {
     expect(nativeConfirmDialog({}, "darwin", spawn)("x")).toBe(expected as never);
+  });
+
+  test.skipIf(process.platform !== "darwin").each([
+    ['{button returned:"Apply", gave up:false}', "apply"],
+    ['{button returned:"Cancel", gave up:false}', "cancel"],
+    ['{button returned:"", gave up:true}', "cancel"],
+  ])("the AppleScript reads the dialog answer %s as %s", (answer, expected) => {
+    const { calls, spawn } = reply(0, "apply\n");
+    nativeConfirmDialog({}, "darwin", spawn)("x");
+    const args = (calls[0]?.args ?? []).map((a) => a.replace(/display dialog .*$/, answer));
+    const r = spawnSync("/usr/bin/osascript", args, { encoding: "utf8" });
+    expect(r.stderr).toBe("");
+    expect(r.stdout.trim()).toBe(expected);
   });
 
   test("no desktop session means no dialog", () => {

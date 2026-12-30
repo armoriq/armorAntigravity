@@ -8,9 +8,9 @@ const TITLE = "ArmorIQ policy change";
 const TIMEOUT_S = 120;
 const APPLESCRIPT = [
   "on run argv",
-  `display dialog (item 1 of argv) with title "${TITLE}" buttons {"Cancel", "Apply"} default button "Cancel" cancel button "Cancel" with icon caution giving up after ${TIMEOUT_S}`,
-  'if gave up of result then return "cancel"',
-  'if button returned of result is "Apply" then return "apply"',
+  `set answer to display dialog (item 1 of argv) with title "${TITLE}" buttons {"Cancel", "Apply"} default button "Cancel" cancel button "Cancel" with icon caution giving up after ${TIMEOUT_S}`,
+  'if gave up of answer then return "cancel"',
+  'if button returned of answer is "Apply" then return "apply"',
   'return "cancel"',
   "end run",
 ];
