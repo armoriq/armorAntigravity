@@ -310,7 +310,7 @@ function parseEnvelope(raw: unknown): Envelope {
   return { ok: true, id, receivedAt, event, payload: "payload" in raw ? raw.payload : undefined };
 }
 
-const MAX_OUTCOME_WAIT_MS = 10_000;
+const MAX_OUTCOME_WAIT_MS = 12_000;
 
 function parseMcpOutcome(raw: unknown): { id: string; tool: string; args: unknown; waitMs: number } | null {
   if (typeof raw !== "object" || raw === null || !("kind" in raw) || raw.kind !== "mcp_outcome") return null;

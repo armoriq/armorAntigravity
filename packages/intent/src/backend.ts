@@ -1,7 +1,7 @@
 import { deniedToolsOf } from "@armorantigravity/adapter";
 import type { IntentToken } from "@armoriq/sdk";
 import { planCheckOf } from "@armoriq/sdk-dev";
-import { AGENT_ID, type CallResult, type DelegateRequest, type Delegation, type Draft, type IntentBackend, type Login, type Minted } from "./types.ts";
+import { AGENT_ID, type CallResult, type Draft, type IntentBackend, type Login, type Minted } from "./types.ts";
 
 export const TOKEN_VALIDITY_SECONDS = 3600;
 export const PLAN_SOURCE = "antigravity-registered";
@@ -180,21 +180,6 @@ export function createSdkBackend(options: SdkBackendOptions): IntentBackend {
       });
       if (r.ok) tokens.delete(planId);
       return r;
-    },
-
-    delegate(login, planId, request: DelegateRequest) {
-      const parent = tokens.get(planId);
-      if (!parent) {
-        return Promise.resolve<CallResult<Delegation>>({
-          ok: false,
-          retryable: false,
-          reason: "the daemon restarted since this plan was minted; register the plan again to delegate",
-        });
-      }
-      return withRetry(login, async (client) => {
-        const result = await client.delegateSubtree(parent, { ...request, planId });
-        return { trustId: result.trustId ?? null, subtreeRoot: result.subtreeRoot, inclusionProofLength: result.inclusionProof.length };
-      });
     },
   };
 }

@@ -1,6 +1,6 @@
 import { deniedToolsOf } from "@armorantigravity/adapter";
 import type { Surface } from "@armorantigravity/protocol";
-import { revoke, type PluginEdge, type SessionRecord, type SessionStore } from "@armoriq/sdk-dev/plugin";
+import { delegate, revoke, type PluginEdge, type SessionRecord, type SessionStore } from "@armoriq/sdk-dev/plugin";
 import type { IntentKeeper, Token } from "./types.ts";
 
 export const WRITE_TRIES = 3;
@@ -90,5 +90,6 @@ export function intentKeeper(stores: SessionStores, edge: Extract<PluginEdge, { 
     store: (surface) => stores.for(edge.loginTag, surface),
     kick,
     revoke: async (token, reason) => void (await revoke({ transport: edge.backgroundTransport() }, token, reason, { cascade: true })),
+    delegate: (token, opts) => delegate({ transport: edge.backgroundTransport() }, token, opts),
   };
 }

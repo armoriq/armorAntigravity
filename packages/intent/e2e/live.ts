@@ -100,7 +100,7 @@ await telemetry.forceFlush();
 await telemetry.close();
 
 show("revision", await tools.handle(ref, "register_intent_plan", { goal: "Run tests and fix a file", steps: [{ tool: "run_command", arguments: {} }, { tool: "write_to_file", arguments: {} }], reason: "the test needs a fixture file" }));
-show("trust_delegate", await tools.handle(ref, "trust_delegate", { delegatePublicKey: "ed25519:e2e-child", subtreePath: "/steps/[0]", targetAgent: "e2e-child" }));
+show("trust_delegate", await tools.handle(ref, "trust_delegate", { subtreePath: "/steps/[0]", delegateAgentId: "e2e-child" }));
 
 const auditRes = await fetch(`${login.backend}/iap/audit/batch`, {
   method: "POST",

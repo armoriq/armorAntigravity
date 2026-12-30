@@ -20,6 +20,7 @@ const runtime = createIntentRuntime({
 
 const dir = mkdtempSync(join(tmpdir(), "agd-mcp-"));
 const socketPath = join(dir, "agd.sock");
+const waits = new Map<string, number>();
 let socketServer: Server;
 let client: Client;
 
@@ -33,6 +34,7 @@ beforeAll(async () => {
       const nl = buffer.indexOf("\n");
       if (nl < 0) return;
       const req = JSON.parse(buffer.slice(0, nl));
+      waits.set(req.tool, req.waitMs);
       const tool = ownToolName(req.tool);
       const text = tool ? await runtime.mcpOutcome(tool, req.args, Math.min(req.waitMs, 200)) : null;
       socket.end(`${JSON.stringify({ v: 1, id: req.id, text })}\n`);
@@ -62,7 +64,7 @@ describe("intent MCP server over stdio", () => {
       register_intent_plan: ["goal", "plan", "reason", "steps"],
       trust_reanchor: ["reason", "updatedPlan"],
       trust_revoke: ["reason"],
-      trust_delegate: ["delegatePublicKey", "subtreePath", "targetAgent", "validitySeconds"],
+      trust_delegate: ["delegateAgentId", "delegateApiKeyId", "subtreePath", "validitySeconds"],
       policy_read: ["tool"],
     });
     expect(tools.map((t) => t.name).sort()).toEqual([...OWN_TOOLS].sort());
@@ -89,6 +91,12 @@ describe("intent MCP server over stdio", () => {
 
   test("a call the hook never saw changes nothing and says so", async () => {
     expect(textOf(await client.callTool({ name: "trust_revoke", arguments: { reason: "no hook" } }))).toBe(NO_OUTCOME);
+  });
+
+  test("trust_delegate waits 12 s for the daemon's outcome and every other tool 3 s", async () => {
+    expect(textOf(await client.callTool({ name: "trust_delegate", arguments: { subtreePath: "/steps/[0]", delegateAgentId: "child" } }))).toBe(NO_OUTCOME);
+    expect(textOf(await client.callTool({ name: "policy_read", arguments: {} }))).toBe(NO_OUTCOME);
+    expect([waits.get("trust_delegate"), waits.get("policy_read")]).toEqual([12_000, 3_000]);
   });
 });
 

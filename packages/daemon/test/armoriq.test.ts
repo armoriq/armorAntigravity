@@ -55,6 +55,7 @@ function stubBackend() {
   const planCheck: { now: Record<string, unknown> } = { now: { validated: false } };
   const minted = () => Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", jwt_token: "jwt", expires_at: new Date(Date.now() + 3_600_000).toISOString(), policy_validation: planCheck.now });
   const tokens: { answer: () => Response | Promise<Response> } = { answer: minted };
+  const delegation = { delayMs: 0 };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -83,6 +84,10 @@ function stubBackend() {
       }
       if (route === "GET /v1/policy/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
       if (route === "POST /v1/tokens") return tokens.answer();
+      if (route === "POST /v1/trust/delegate") {
+        await Bun.sleep(delegation.delayMs);
+        return Response.json({ trustId: "trust-wiring-1", delta: "delta", jwt_token: "jwt-child" });
+      }
       if (route === "POST /v1/trust/revoke") return Response.json({ revoked: true });
       if (route === "POST /v1/audit") {
         const rows = isRows(json) ? json.rows : [];
@@ -95,7 +100,7 @@ function stubBackend() {
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, tokens, minted, delegation, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -118,12 +123,12 @@ async function hook(c: Capture): Promise<unknown> {
 }
 
 // The request the intent MCP server (packages/mcp daemon-client.ts) sends after the hook allowed its call.
-function mcpOutcome(socket: string, tool: string, args: unknown): Promise<unknown> {
+function mcpOutcome(socket: string, tool: string, args: unknown, waitMs = 1000): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const conn = createConnection(socket);
     let buffer = "";
     conn.setEncoding("utf8");
-    conn.on("connect", () => conn.write(`${JSON.stringify({ v: PROTOCOL_VERSION, id: "mcp-1", kind: "mcp_outcome", tool, args, waitMs: 1000 })}\n`));
+    conn.on("connect", () => conn.write(`${JSON.stringify({ v: PROTOCOL_VERSION, id: "mcp-1", kind: "mcp_outcome", tool, args, waitMs })}\n`));
     conn.on("data", (chunk: string) => {
       buffer += chunk;
       const nl = buffer.indexOf("\n");
@@ -721,4 +726,18 @@ test("trust_revoke clears the plan and revokes its token with cascade, and shutd
     { token: "jwt", planId: "plan-wiring-1", reason: "armoriq-agd shutting down", cascade: true },
   ]);
   expect(tokenBodies()).toHaveLength(2);
+}, 60_000);
+
+test("trust_delegate is allowed at the hook at once, sends the store token and options, and the MCP outcome carries the trust id once the 4 s delegate returns", async () => {
+  daemon = await signedInDaemon();
+  backend.delegation.delayMs = 4_000;
+  expect(await registered(SHELL_PLAN, 40)).toMatch(/^Intent registered: 1 steps\. Token valid until /);
+  const args = { subtreePath: "/steps/[0]", validitySeconds: 600, delegateApiKeyId: "key-2", delegateAgentId: "child-agent" };
+  const allowed = await timed(hook(registerOf(args, 41, "trust_delegate")));
+  expect(allowed.value).toEqual({ decision: "allow" });
+  expect(allowed.ms).toBeLessThan(3_000);
+  const answer = await timed(mcpOutcome(daemon.paths.socket, "trust_delegate", args, 12_000));
+  expect(answer.value).toEqual({ v: 1, id: "mcp-1", text: "Delegation issued. trustId=trust-wiring-1 subtreePath=/steps/[0]. A delegated token came back for the sub-agent." });
+  expect(answer.ms).toBeGreaterThan(1_000);
+  expect(backend.seen.filter((r) => r.path === "/v1/trust/delegate").map((r) => r.body)).toEqual([{ token: "jwt", planId: "plan-wiring-1", ...args }]);
 }, 60_000);

@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import type { AskDaemon } from "./server.ts";
 
 // One request per connection: the daemon answers one line and the socket closes.
-export function daemonAsker(socketPath: string, waitMs: number): AskDaemon {
-  return (tool, args) =>
+export function daemonAsker(socketPath: string): AskDaemon {
+  return (tool, args, waitMs) =>
     new Promise((resolve) => {
       const request: McpOutcomeRequest = { v: PROTOCOL_VERSION, id: randomUUID(), kind: "mcp_outcome", tool, args, waitMs };
       const socket = dialSocket(socketPath);
