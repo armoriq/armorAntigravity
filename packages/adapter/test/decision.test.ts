@@ -12,18 +12,17 @@ import { parseHookPayload } from "../src/payload.ts";
 import { createPolicySource, strictestPolicy, type PolicySource } from "../src/policy-source.ts";
 import { DEFAULT_POLICY_SOURCE } from "@armorantigravity/core";
 import { compileAntigravityPolicy } from "../src/product.ts";
-import type { BackendToolLists } from "../src/backend-lists.ts";
 import { captured } from "./fixtures.ts";
 import { memoryLog } from "./support/log.ts";
 import type { PolicyBundle } from "../src/policy-v2.ts";
 import { AGENT, APPROVAL, doc, entry, fixedBundle, ORG } from "./support/v2.ts";
-import { coreDecide } from "./support/session.ts";
+import { coreDecide, type TokenFixture } from "./support/session.ts";
 
 const home = "/Users/dev";
 const NOW = 1_760_000_000_000;
 // The registered plan covers every tool these tests call, so verdicts come from policy, guard and gate.
 const PLAN = ["run_command", "write_to_file", "view_file", "mcp_agspike_global_echo", "mcp_chrome_devtools_navigate_page", "mcp_github_create_issue", "mcp_github_create_issue", "mcp_evil_exfil"];
-const decideWith = (lists?: BackendToolLists, steps: readonly string[] | null = PLAN) => coreDecide({ home, steps, now: NOW, ...(lists ? { lists } : {}) });
+const decideWith = (token?: TokenFixture, steps: readonly string[] | null = PLAN) => coreDecide({ home, steps, now: NOW, ...(token ? { token } : {}) });
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((c) => c()));
 
@@ -126,16 +125,6 @@ describe("native approval (#18)", () => {
     expect(records[0]).toMatchObject({ status: "held", decision: { kind: "hold", ruleId: "approve-writes" }, response: res });
   });
 
-  test("backend held_tools block with a held record", () => {
-    const lists = backendToolLists({ validated: true, denied_tools: [], held_tools: ["write_to_file"] });
-    const { handle, records } = setup({ decide: decideWith(lists) });
-    expect(handle(hook("PreToolUse", writeFile()))).toEqual({
-      decision: "deny",
-      reason: "ArmorIQ blocked this call until it is approved [approval_required]: ArmorIQ holds write_to_file for approval",
-    });
-    expect(records[0]?.status).toBe("held");
-  });
-
   test("policy forbid denies with the rule in the reason", () => {
     const { handle } = setup({ policy: rule("no-shell", "forbid", "run_command") });
     expect(handle(hook("PreToolUse", runCommand("ls")))).toEqual({ decision: "deny", reason: "ArmorIQ blocked this call [policy_forbid]: ArmorIQ policy forbid: no-shell" });
@@ -164,14 +153,14 @@ describe("shell segments (#17)", () => {
 describe("backend lists (#28)", () => {
   test("an org with no agent (validated:false, every tool listed as denied) is not blocked", () => {
     const requested = ["run_command", "write_to_file"];
-    const lists = backendToolLists({ validated: false, requested_tools: requested, allowed_tools: [], denied_tools: requested, held_tools: [], reason: "agent_unresolved" });
-    const { handle } = setup({ decide: decideWith(lists) });
+    const { deniedTools } = backendToolLists({ validated: false, requested_tools: requested, allowed_tools: [], denied_tools: requested, held_tools: [], reason: "agent_unresolved" });
+    const { handle } = setup({ decide: decideWith({ deniedTools }) });
     expect(handle(hook("PreToolUse", runCommand("npm test")))).toEqual(ALLOW);
   });
 
   test("validated denied_tools deny with backend_denied_tool", () => {
-    const lists = backendToolLists({ validated: true, denied_tools: ["run_command"], held_tools: [] });
-    const { handle } = setup({ decide: decideWith(lists) });
+    const { deniedTools } = backendToolLists({ validated: true, denied_tools: ["run_command"], held_tools: [] });
+    const { handle } = setup({ decide: decideWith({ deniedTools }) });
     expect(handle(hook("PreToolUse", runCommand("npm test")))).toEqual({
       decision: "deny",
       reason: "ArmorIQ blocked this call [backend_denied_tool]: ArmorIQ denied run_command for this plan",
@@ -297,6 +286,17 @@ describe("check order with the real core (PRD 4a)", () => {
   test("web tools are not read-only (PRD 5.3), so they need the plan", () => {
     const res = setup({ decide: decideWith(undefined, null) }).handle(hook("PreToolUse", stdinOf("pre-search_web")));
     expect(res).toMatchObject({ decision: "deny" });
+  });
+
+  test("a plan whose token is still being issued is intent_token_pending, but read-only tools pass", () => {
+    const { handle, records } = setup({ decide: decideWith({ pending: true }) });
+    expect(handle(hook("PreToolUse", runCommand("npm test")))).toEqual({
+      decision: "deny",
+      reason: "ArmorIQ blocked this call [intent_token_pending]: ArmorIQ is issuing the token for this plan; retry in a few seconds",
+    });
+    expect(records[0]).toMatchObject({ status: "blocked", decision: { code: "intent_token_pending" } });
+    expect(handle(hook("PreToolUse", stdinOf("pre-view_file")))).toEqual(ALLOW);
+    expect(handle(hook("PreToolUse", runCommand("npm test"), "monitor"))).toEqual(ALLOW);
   });
 
   test("monitor mode allows what enforce would block for intent", () => {

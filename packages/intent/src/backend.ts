@@ -157,8 +157,8 @@ export function createSdkBackend(options: SdkBackendOptions): IntentBackend {
               status: "active",
               jwt: token.jwtToken || token.signature,
               expiresAt: Math.round(expiresAtSec * 1000),
+              planId: token.planId,
               deniedTools: new Set(backendChecked ? stringList(validation.denied_tools) : []),
-              heldTools: new Set(backendChecked ? stringList(validation.held_tools) : []),
             },
           };
         },

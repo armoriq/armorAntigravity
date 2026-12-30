@@ -16,6 +16,8 @@ export type DenyCode =
   | "intent_plan_missing"
   | "intent_drift"
   | "intent_token_expired"
+  | "intent_token_pending"
+  | "intent_plan_refused"
   | "backend_denied_tool"
   | "account_revoked"
   | "billing_blocked"
@@ -48,10 +50,11 @@ export type Token =
       status: "active";
       jwt: string;
       expiresAt: number;
+      planId: string;
       deniedTools: ReadonlySet<string>;
-      heldTools: ReadonlySet<string>;
     }
-  | { status: "refused"; code: "account_revoked" | "billing_blocked" };
+  | { status: "pending" }
+  | { status: "refused"; code: "account_revoked" | "billing_blocked" | "plan_refused" | "plan_too_large"; detail?: string };
 
 export type Session = {
   id: SessionID;

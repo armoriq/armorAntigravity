@@ -35,10 +35,15 @@ export type Token =
       readonly status: "active";
       readonly jwt: string;
       readonly expiresAt: number;
+      readonly planId: string;
       readonly deniedTools: ReadonlySet<string>;
-      readonly heldTools: ReadonlySet<string>;
     }
-  | { readonly status: "refused"; readonly code: "account_revoked" | "billing_blocked" };
+  | { readonly status: "pending" }
+  | {
+      readonly status: "refused";
+      readonly code: "account_revoked" | "billing_blocked" | "plan_refused" | "plan_too_large";
+      readonly detail?: string;
+    };
 
 export interface Login {
   readonly backend: string;

@@ -30,7 +30,7 @@ export function recordingBackend(opts: { gate?: boolean; now?: () => number } = 
         ok: true,
         value: {
           planId: `plan-${next}`,
-          token: { status: "active", jwt: "jwt", expiresAt: (opts.now ?? Date.now)() + 3_600_000, deniedTools: new Set(), heldTools: new Set() },
+          token: { status: "active", jwt: "jwt", expiresAt: (opts.now ?? Date.now)() + 3_600_000, planId: `plan-${next}`, deniedTools: new Set() },
         },
       };
     },

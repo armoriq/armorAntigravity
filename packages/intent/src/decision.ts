@@ -5,6 +5,8 @@ import { AGENT_ID, CLIENT_ID, type AuditRow, type Plan } from "./types.ts";
 export type IntentDenyCode =
   | "intent_plan_missing"
   | "intent_token_expired"
+  | "intent_token_pending"
+  | "intent_plan_refused"
   | "intent_drift"
   | "backend_denied_tool"
   | "account_revoked"
@@ -36,14 +38,14 @@ export function checkIntent({ root, tool, args, readOnly, now }: IntentCheckInpu
 
   if (readOnly) {
     if (live?.deniedTools.has(tool)) return { kind: "deny", code: "backend_denied_tool", reason: `ArmorIQ denied ${tool} for this plan` };
-    if (live?.heldTools.has(tool)) return { kind: "hold", reason: `ArmorIQ holds ${tool} for approval` };
     return allowUnplanned;
   }
 
-  if (token?.status === "refused") {
-    return token.code === "account_revoked"
-      ? { kind: "deny", code: "account_revoked", reason: "the ArmorIQ API key was revoked; run `armoriq login` again" }
-      : { kind: "deny", code: "billing_blocked", reason: "the ArmorIQ subscription is inactive or over quota" };
+  if (token?.status === "refused" && token.code === "account_revoked") {
+    return { kind: "deny", code: "account_revoked", reason: "the ArmorIQ API key was revoked; run `armoriq login` again" };
+  }
+  if (token?.status === "refused" && token.code === "billing_blocked") {
+    return { kind: "deny", code: "billing_blocked", reason: "the ArmorIQ subscription is inactive or over quota" };
   }
 
   const plan = root?.plan ?? null;
@@ -55,6 +57,13 @@ export function checkIntent({ root, tool, args, readOnly, now }: IntentCheckInpu
     };
   }
   if (!token) return { kind: "deny", code: "intent_plan_missing", reason: `the intent plan has no token. ${RECOVER}` };
+  if (token.status === "pending") {
+    return { kind: "deny", code: "intent_token_pending", reason: "ArmorIQ is issuing the token for this plan; retry in a few seconds" };
+  }
+  if (token.status === "refused") {
+    const detail = token.code === "plan_too_large" ? "plan too large" : (token.detail ?? "plan refused");
+    return { kind: "deny", code: "intent_plan_refused", reason: `ArmorIQ refused the intent plan (${detail}). ${RECOVER}` };
+  }
   if (!live) return { kind: "deny", code: "intent_token_expired", reason: `the intent token expired. ${RECOVER}` };
 
   const check = checkCall(plan.steps, tool, args, root?.stepCursor ?? 0);
@@ -63,7 +72,6 @@ export function checkIntent({ root, tool, args, readOnly, now }: IntentCheckInpu
   const step = plan.steps[check.stepIndex];
   const named = (set: ReadonlySet<string>) => set.has(tool) || (step !== undefined && set.has(step.action));
   if (named(live.deniedTools)) return { kind: "deny", code: "backend_denied_tool", reason: `ArmorIQ denied ${tool} for this plan` };
-  if (named(live.heldTools)) return { kind: "hold", reason: `ArmorIQ holds ${tool} for approval` };
   return { kind: "allow", stepIndex: check.stepIndex, paramMismatch: check.paramMismatch };
 }
 
