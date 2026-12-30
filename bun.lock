@@ -40,7 +40,7 @@
     },
     "packages/daemon": {
       "name": "@armorantigravity/daemon",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "bin": {
         "armoriq-agd": "./src/main.ts",
       },
@@ -58,7 +58,7 @@
     },
     "packages/evidence": {
       "name": "@armorantigravity/evidence",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "dependencies": {
         "@armorantigravity/core": "workspace:*",
         "@armorantigravity/protocol": "workspace:*",
@@ -67,7 +67,7 @@
     },
     "packages/hook": {
       "name": "@armorantigravity/hook",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "devDependencies": {
         "@armorantigravity/daemon": "workspace:*",
         "@armorantigravity/protocol": "workspace:*",

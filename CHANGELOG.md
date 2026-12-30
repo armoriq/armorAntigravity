@@ -7,6 +7,22 @@ notes from the matching section, so add the section, with its date, in the relea
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-31
+
+### Added
+- `armorantigravity policy list|view|add|remove|reset|default|template|confirm|cancel` manages the
+  local policy in `~/.armoriq/armorantigravity/policy.json`. Every change is staged as a proposal with
+  an id and a 30 minute expiry. Only `policy confirm <id>`, run by the user, writes the file, and it
+  first shows the full diff in a native dialog with Cancel as the default. With no desktop session it
+  refuses.
+- install writes an `/armor` global workflow for Antigravity 2.0 and the Antigravity IDE, plus a shim
+  at `~/.gemini/config/armoriq/armorantigravity` that runs only policy commands. The guard denies any
+  agent shell call that runs `armorantigravity policy confirm` and protects the new files.
+
+### Changed
+- A confirmed workspace policy no longer replaces the local policy file. Both apply and the stricter
+  decision wins (deny over hold over allow). Audit attribution names the layer that decided.
+
 ## [0.2.3] - 2026-12-03
 
 ### Changed
