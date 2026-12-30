@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookEvent, HookPayload } from "@armorantigravity/protocol";
-import { backendToolLists } from "../src/backend-lists.ts";
+import { deniedToolsOf } from "../src/backend-lists.ts";
 import type { Mode } from "../src/core-contract.ts";
 import { createDecisionHandler, type AdapterDecision, type DecideFn, type DecisionRecord } from "../src/decision.ts";
 import { guardPaths } from "../src/guard.ts";
@@ -151,15 +151,18 @@ describe("shell segments (#17)", () => {
 });
 
 describe("backend lists (#28)", () => {
-  test("an org with no agent (validated:false, every tool listed as denied) is not blocked", () => {
-    const requested = ["run_command", "write_to_file"];
-    const { deniedTools } = backendToolLists({ validated: false, requested_tools: requested, allowed_tools: [], denied_tools: requested, held_tools: [], reason: "agent_unresolved" });
+  test("a plan check that did not validate still denies its denied tools", () => {
+    const deniedTools = deniedToolsOf({ validated: false, reason: "agent_unresolved", allowedTools: [], deniedTools: ["run_command"], deniedReasons: ["run_command: agent_unresolved"] });
     const { handle } = setup({ decide: decideWith({ deniedTools }) });
-    expect(handle(hook("PreToolUse", runCommand("npm test")))).toEqual(ALLOW);
+    expect(handle(hook("PreToolUse", runCommand("npm test")))).toEqual({
+      decision: "deny",
+      reason: "ArmorIQ blocked this call [backend_denied_tool]: ArmorIQ denied run_command for this plan",
+    });
+    expect(handle(hook("PreToolUse", writeFile()))).toEqual(ALLOW);
   });
 
   test("validated denied_tools deny with backend_denied_tool", () => {
-    const { deniedTools } = backendToolLists({ validated: true, denied_tools: ["run_command"], held_tools: [] });
+    const deniedTools = deniedToolsOf({ validated: true, allowedTools: [], deniedTools: ["run_command"], deniedReasons: [] });
     const { handle } = setup({ decide: decideWith({ deniedTools }) });
     expect(handle(hook("PreToolUse", runCommand("npm test")))).toEqual({
       decision: "deny",

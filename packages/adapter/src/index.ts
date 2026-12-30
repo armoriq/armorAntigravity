@@ -17,7 +17,7 @@ export {
   type McpTarget,
   type ToolCategory,
 } from "./tools.ts";
-export { backendToolLists, type BackendToolLists } from "./backend-lists.ts";
+export { deniedToolsOf } from "./backend-lists.ts";
 export { parseShell, segmentText, type ShellParse, type ShellSegment } from "./shell.ts";
 export { checkGuard, guardPaths, shellWritesGuard, type GuardContext, type GuardViolation } from "./guard.ts";
 export type { CompiledPolicy, CompileResult, CoreToolCall, Decision, DenyCode, Log, Login, Mode, PolicyEffect } from "./core-contract.ts";

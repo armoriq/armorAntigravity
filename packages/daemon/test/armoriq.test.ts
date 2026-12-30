@@ -51,6 +51,7 @@ function stubBackend() {
   const profile = { failing: false, delayMs: 0 };
   const history = { relogin: false };
   const mcp = { servers: [] as string[] };
+  const planCheck: { now: Record<string, unknown> } = { now: { validated: false } };
   // The workspace's Tools mode conmap sends with the policy; these tests run in Block unless they set it.
   const mode: { now: "shadow" | "enforce"; notices: boolean } = { now: "enforce", notices: false };
   const policy = {
@@ -80,7 +81,7 @@ function stubBackend() {
       if (route === "GET /v1/policy/profiles/active") return Response.json({ version: 1, policy, updatedBy: "dashboard", publishedAt: "2026-10-12T10:00:00.000Z", enforcementMode: mode.now, monitorNotices: mode.notices });
       // The fields the SDK's getIntentToken reads from conmap's /iap/sdk/token.
       if (route === "POST /iap/sdk/token") {
-        return Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", token: { expires_at: Date.now() / 1000 + 3600, signature: "sig" }, jwt_token: "jwt", policy_validation: { validated: false } });
+        return Response.json({ success: true, plan_id: "plan-wiring-1", plan_hash: "h", token: { expires_at: Date.now() / 1000 + 3600, signature: "sig" }, jwt_token: "jwt", policy_validation: planCheck.now });
       }
       if (route === "POST /v1/audit") {
         const rows = isRows(json) ? json.rows : [];
@@ -93,7 +94,7 @@ function stubBackend() {
       return Response.json({ message: `Cannot ${route}`, statusCode: 404 }, { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, seen, health, bundle, mode, profile, history, mcp, planCheck, stop: () => server.stop(true) };
 }
 
 function isRows(body: unknown): body is { rows: Record<string, unknown>[] } {
@@ -517,6 +518,19 @@ test("an MCP server the org registered runs inside the plan, and an unregistered
 
   const toolCall = { name: "call_mcp_tool", args: { Arguments: { text: "mcp-ping" }, ServerName: "other-server", ToolName: "echo" } };
   expect(await hook({ ...mcp, stdin: { ...mcp.stdin, toolCall } })).toEqual({ decision: "ask", reason: 'ArmorIQ: MCP server "other-server" is not approved. Approve this call, or have an admin register "other-server" in the ArmorIQ console.' });
+}, 60_000);
+
+test("a plan check that did not validate still denies its denied tools through agd-hook, and its held list no longer holds", async () => {
+  backend.planCheck.now = { validated: false, reason: "agent_unresolved", allowed_tools: [], denied_tools: ["Bash"], held_tools: ["write_to_file"] };
+  daemon = await signedInDaemon();
+  const r3 = captured();
+  const mcp = r3.get(35)!;
+  const plan = { goal: "Build and write", steps: [{ action: "run_command" }, { action: "write_to_file" }] };
+  const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered: 2 steps\. Token valid until .*\. Denied by policy: Bash, run_command\.$/) });
+  expect(await hook(r3.get(3)!)).toEqual({ decision: "deny", reason: "ArmorIQ blocked this call [backend_denied_tool]: ArmorIQ denied run_command for this plan" });
+  expect(await hook(r3.get(11)!)).toEqual({ decision: "allow" });
 }, 60_000);
 
 test("switching the workspace to Block applies at the next pull, and ARMORIQ_ORG_MODE=enforce forces it", async () => {
