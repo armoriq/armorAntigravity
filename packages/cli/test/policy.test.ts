@@ -231,7 +231,7 @@ describe("staging and confirm", () => {
 
   test("confirm refuses to open the dialog when a preload variable is set", () => {
     const id = proposalId(run("add deny run_command").output);
-    for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"]) {
+    for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "BUN_OPTIONS", "BUN_INSPECT"]) {
       const result = run(`confirm ${id}`, { ...human, env: { [name]: "--require /tmp/x.js" } });
       expect(result.code).toBe(1);
       expect(result.output).toContain(`${name} is set`);

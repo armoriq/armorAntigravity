@@ -24,7 +24,7 @@ const EFFECTS: Readonly<Record<string, Effect>> = {
 const DECISIONS: Readonly<Record<Effect, Decision>> = { permit: "allow", forbid: "deny", require_approval: "hold" };
 const WORDS: Readonly<Record<Effect, string>> = { permit: "allow", forbid: "deny", require_approval: "hold" };
 const TOOL_NAME = /^[A-Za-z0-9_.*:-]+$/;
-const PRELOAD_VARS = ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"];
+const PRELOAD_VAR = /^(NODE_OPTIONS|LD_PRELOAD|BUN_OPTIONS|DYLD_\w*|BUN_INSPECT\w*)$/;
 const READ_TOOLS = ["view_file", "list_dir", "find_by_name", "grep_search"];
 const TEMPLATES: Readonly<Record<string, { decision: Decision; rules: Rule[] }>> = {
   "all-allow": { decision: "allow", rules: [] },
@@ -224,7 +224,7 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
         unlinkSync(pendingFile);
         return { code: 1, output: `Proposal ${pending.proposalId} ${stale}. Stage the change again.` };
       }
-      const preload = PRELOAD_VARS.find((name) => ctx.env[name]);
+      const preload = Object.keys(ctx.env).find((name) => PRELOAD_VAR.test(name) && ctx.env[name]);
       if (preload) return { code: 1, output: `Not applied: ${preload} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.` };
       const changes = diff(state.ir, proposed);
       const text = [
