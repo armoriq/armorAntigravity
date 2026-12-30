@@ -12,6 +12,13 @@ notes from the matching section, so add the section, with its date, in the relea
 - Workspace Monitor. Signed in, the daemon follows the mode set on the Tools Monitor page, read with the workspace policy and kept in `org-mode.json`: Quiet (the default) and Show in chat run every call, including ones the file guard, a policy, a v2 hold or the MCP gate would stop, and record on the audit row what Block would have done (`would_be`, `would_be_code`, `would_be_reason`); Block enforces as before. In Monitor no plan directive is injected, no approval request is filed and a backend outage blocks nothing. `ARMORIQ_ORG_MODE=enforce` forces Block on one machine. Requests send `X-ArmorIQ-Monitor-Aware: 1`, so the backend sends the real policy instead of the Monitor stand-in.
 
 ### Changed
+- Dev channel only, not released to main: the daemon, intent, evidence and MCP gate run on
+  `@armoriq/sdk-dev` 1.3.0. Plans are stated as `{mcp, tool, arguments}` steps and built with the
+  SDK's `planFromStated`. The daemon's keeper mints, refreshes and re-anchors intent tokens every 5 s
+  per login, under agent id `armorantigravity`, and a planned call is denied with
+  `intent_token_pending` until its token exists. Held calls are checked through `/v1/check`, a login
+  change revokes the old login's tokens, and the MCP registry syncs through `/v1/mcp/servers`. Only
+  the CLI login still uses `@armoriq/sdk` 0.8.24, for `runCliMain`.
 - The CLI and daemon use `@armoriq/sdk` 0.8.24 in place of `@armoriq/sdk-dev` 0.8.17. The two
   packages are one codebase; `sdk-dev` defaults to staging and ships its CLI as `armoriq-dev`, which
   left the stable channel built on the staging package. Every SDK call passes the configured backend,
