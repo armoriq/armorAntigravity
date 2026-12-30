@@ -1,7 +1,7 @@
 import type { CompiledPolicy, CoreToolCall, PolicyEffect } from "./core-contract.ts";
 import { parseShell, segmentText } from "./shell.ts";
 
-const SEVERITY: Record<PolicyEffect, number> = { permit: 0, require_approval: 1, forbid: 2 };
+export const SEVERITY: Record<PolicyEffect, number> = { permit: 0, require_approval: 1, forbid: 2 };
 
 // The core judges a shell call on its first program. This judges every
 // segment `parseShell` finds as its own call and keeps the most severe result,

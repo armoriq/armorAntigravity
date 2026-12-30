@@ -7,6 +7,8 @@
     "build": "bun ../../scripts/build-js.ts --cli --out dist"
   },
   "dependencies": {
+    "@armorantigravity/adapter": "workspace:*",
+    "@armorantigravity/core": "workspace:*",
     "@armorantigravity/daemon": "workspace:*",
     "@armorantigravity/mcp": "workspace:*",
     "@armorantigravity/protocol": "workspace:*",
