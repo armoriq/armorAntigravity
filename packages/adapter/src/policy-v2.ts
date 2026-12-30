@@ -1,5 +1,5 @@
 import { evaluate, VERDICT_RANK, type CallInput, type Evaluation, type PolicyDocument, type Verdict } from "@armoriq/policy-ir";
-import { bundleStore, type BundleStore, type PluginEdge } from "@armoriq/sdk-next/plugin";
+import { bundleStore, type BundleStore, type PluginEdge } from "@armoriq/sdk-dev/plugin";
 import type { Log } from "./core-contract.ts";
 import { isRecord } from "./tools.ts";
 

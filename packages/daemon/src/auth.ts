@@ -1,7 +1,7 @@
 import { clientHeaders, type ClientIdentity } from "@armoriq/sdk/dist/client_identity.js";
 import { getCredentialsPath, isReloginRequired, loadLoginContext } from "@armoriq/sdk/dist/credentials.js";
 import type { Mode } from "@armorantigravity/protocol";
-import type { Posture } from "@armoriq/sdk-next/plugin";
+import type { Posture } from "@armoriq/sdk-dev/plugin";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { hostname } from "node:os";

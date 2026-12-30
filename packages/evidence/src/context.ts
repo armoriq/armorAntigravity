@@ -1,6 +1,6 @@
 import type { Log, Login } from "@armorantigravity/core";
 import type { ClientIdentity } from "@armoriq/sdk";
-import type { PluginEdge } from "@armoriq/sdk-next/plugin";
+import type { PluginEdge } from "@armoriq/sdk-dev/plugin";
 
 export type ReadyEdge = Extract<PluginEdge, { kind: "ready" }>;
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createPluginEdge } from "@armoriq/sdk-next/plugin";
-import { startStandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-next/plugin/testing";
+import { createPluginEdge } from "@armoriq/sdk-dev/plugin";
+import { startStandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-dev/plugin/testing";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";

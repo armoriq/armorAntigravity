@@ -1,5 +1,5 @@
-import { createPluginEdge } from "@armoriq/sdk-next/plugin";
-import { startStandIn, type StandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-next/plugin/testing";
+import { createPluginEdge } from "@armoriq/sdk-dev/plugin";
+import { startStandIn, type StandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-dev/plugin/testing";
 import type { ReadyEdge } from "../../src/policy-v2.ts";
 
 export type { StandInAnswer, StandInRequest };

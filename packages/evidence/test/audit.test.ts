@@ -1,5 +1,5 @@
 import type { AuditRow, Login } from "@armorantigravity/core";
-import { startStandIn, type StandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-next/plugin/testing";
+import { startStandIn, type StandIn, type StandInAnswer, type StandInRequest } from "@armoriq/sdk-dev/plugin/testing";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
