@@ -9,7 +9,7 @@ import {
   type ToolCall,
   type ToolVocabulary,
 } from "@armorantigravity/core";
-import type { DecideFn } from "./decision.ts";
+import type { DecideFn, RawToolCall } from "./decision.ts";
 import { canonicalToolName, editFamily, mcpPart, nameReadings, policyNames } from "./tools.ts";
 
 const NATIVE: ReadonlySet<string> = new Set([
@@ -96,10 +96,14 @@ export type SessionPair = { readonly session: Session; readonly root: Session };
 export function createCoreDecide(deps: {
   readonly sessions: (id: SessionID) => SessionPair;
   readonly builtin: BuiltinContext;
+  readonly pathDrift?: (sessionId: SessionID, raw: RawToolCall, stepIndex: number) => string | null;
 }): DecideFn {
-  return ({ call, policy, mode, now }) => {
+  return ({ call, raw, policy, mode, now }) => {
     const { session, root } = deps.sessions(call.sessionId);
     const coreCall: ToolCall = call;
-    return decide({ policy, session: { ...session, mode }, root: { ...root, mode }, call: coreCall, now, builtin: deps.builtin, tools: ANTIGRAVITY_TOOLS });
+    const decision = decide({ policy, session: { ...session, mode }, root: { ...root, mode }, call: coreCall, now, builtin: deps.builtin, tools: ANTIGRAVITY_TOOLS });
+    if (decision.kind !== "allow" || decision.stepIndex === null) return decision;
+    const drift = deps.pathDrift?.(call.sessionId, raw, decision.stepIndex) ?? null;
+    return drift === null ? decision : { kind: "deny", code: "intent_drift", reason: drift, ruleId: null };
   };
 }

@@ -17,12 +17,14 @@ import {
   type HookInput,
   type MappedCall,
   type PolicyAttribution,
+  type RawToolCall,
   type SessionPair,
   V2_AGENT,
 } from "@armorantigravity/adapter";
 import { DEFAULT_POLICY_SOURCE, toAuditRow, type AuditStatus, type Capability, type CompiledPolicy, type Decision, type Session as CoreSession, type SessionID, type ToolCall as CoreToolCall } from "@armorantigravity/core";
 import { callIdOf, createAgySource, evidencePlugin, type EvidenceRecorder } from "@armorantigravity/evidence";
 import {
+  callScope,
   conversationKey,
   createIntentRuntime,
   createSessionStores,
@@ -30,6 +32,7 @@ import {
   intentRegistration,
   OWN_TOOLS,
   ownToolName,
+  pathDrift,
   pendingFor,
   withIntent,
   writeState,
@@ -249,6 +252,12 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     return { session: root === own ? rootSession : toCoreSession(own, rootSession.id, null), root: rootSession };
   };
 
+  const pathDriftOf = (surface: Surface, id: SessionID, raw: RawToolCall, stepIndex: number): string | null => {
+    const ref = { surface, conversationId: id };
+    const stated = (runtime.root(ref) ?? runtime.registry.get(conversationKey(ref)))?.plan?.stated;
+    return stated ? pathDrift(stated, callScope(raw.name, raw.args, new Set(knownMcpServers())), stepIndex) : null;
+  };
+
   const open = new Map<string, OpenCall>();
   const auditRow = (
     surface: Surface,
@@ -359,7 +368,7 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
     let handler = handlers.get(surface);
     if (!handler) {
       handler = createDecisionHandler({
-        decide: createCoreDecide({ sessions: (id) => sessions(surface, id), builtin }),
+        decide: createCoreDecide({ sessions: (id) => sessions(surface, id), builtin, pathDrift: (id, raw, stepIndex) => pathDriftOf(surface, id, raw, stepIndex) }),
         policy,
         bundle,
         userEmail: () => auth.uploadLogin()?.email || undefined,

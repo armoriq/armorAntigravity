@@ -52,6 +52,7 @@ export {
   type AdapterDecision,
   type AuditStatus,
   type DecideFn,
+  type RawToolCall,
   type DecisionHandlerOptions,
   type DecisionRecord,
   type HeldCall,

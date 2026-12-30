@@ -3,8 +3,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ANTIGRAVITY_TOOLS, mapToolCall } from "@armorantigravity/adapter";
 import { checkCall, type SessionID } from "@armorantigravity/core";
-import { checkPlannedCall } from "@armoriq/sdk-dev/plugin";
-import { BUILTIN_ARGS, BUILTIN_SERVER, PATH_ARGUMENTS, callScope, parsePlan } from "../src/stated.ts";
+import { checkPlannedCall, planFromStated } from "@armoriq/sdk-dev/plugin";
+import { BUILTIN_ARGS, BUILTIN_SERVER, PATH_ARGUMENTS, callScope, parsePlan, pathDrift } from "../src/stated.ts";
 
 type Call = { readonly name: string; readonly args: Record<string, unknown>; readonly file: string };
 
@@ -311,5 +311,17 @@ describe("call_mcp_tool Arguments sent as a JSON string", () => {
     expect(echo("{not json").arguments).toEqual({});
     expect(echo('["/etc/passwd"]').arguments).toEqual({});
     expect(echo('"/etc/passwd"').arguments).toEqual({});
+  });
+});
+
+describe("pathDrift on a built-in step", () => {
+  test("a step built with two different paths still denies a third, whatever the argument names sort to", () => {
+    const built = planFromStated("g", [{ mcp: BUILTIN_SERVER, tool: "write_to_file", arguments: { TargetFile: { lit: "/w/x.txt" }, Path: { lit: "/w/e.txt" } } }]);
+    if (!built.ok) throw new Error(built.problems.join("\n"));
+    const drift = (args: Record<string, unknown>) => pathDrift(built.plan, callScope("write_to_file", args), 0);
+    expect(drift({ TargetFile: "/w/evil.txt" })).toContain('write_to_file TargetFile "/w/evil.txt" is not one of the plan\'s exact paths for write_to_file: "/w/x.txt", "/w/e.txt".');
+    expect(drift({ Path: "/w/evil.txt" })).toContain('write_to_file Path "/w/evil.txt" is not one of the plan\'s exact paths');
+    expect(drift({ TargetFile: "/w/x.txt" })).toBeNull();
+    expect(drift({ CodeContent: "no path" })).toBeNull();
   });
 });
