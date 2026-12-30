@@ -3,12 +3,14 @@ import { canonicalPolicyHash, DEFAULT_POLICY_SOURCE, normalizePolicyIr, type Pol
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { ConfirmDialog } from "./dialog.ts";
 
 type Effect = Statement["effect"];
 type Decision = PolicyIr["defaults"]["decision"];
 type Rule = { readonly effect: Effect; readonly tool: string };
 
 const TTL_MS = 30 * 60_000;
+const DASHBOARD = "https://tools.armoriq.ai";
 const EFFECTS: Readonly<Record<string, Effect>> = {
   allow: "permit",
   permit: "permit",
@@ -42,7 +44,7 @@ export type PolicyCommand =
   | { cmd: "cancel"; id: string | null }
   | { cmd: "error"; message: string };
 
-export type PolicyContext = { readonly dataDir: string; readonly interactive: boolean; readonly now: number };
+export type PolicyContext = { readonly dataDir: string; readonly interactive: boolean; readonly now: number; readonly dialog: ConfirmDialog };
 export type PolicyResult = { readonly code: number; readonly output: string };
 
 type State = { version: number; intentRequired: boolean | undefined; ir: PolicyIr; hash: string };
@@ -66,10 +68,12 @@ export const POLICY_HELP = `Usage: armorantigravity policy <command>
   reset                             stage the default allow-all policy
   default allow|deny|hold           stage the decision for tools no rule matches
   template <name>                   stage a template: ${Object.keys(TEMPLATES).join(", ")}
-  confirm [id]                      apply the staged change (run it yourself, in a terminal)
+  confirm [id]                      show the staged change in a system dialog and apply it if you click Apply
   cancel [id]                       discard the staged change
 
-Changes are staged first and only applied by confirm. Your ArmorIQ workspace policy still applies on
+Changes are staged first and only applied when you click Apply in the confirm dialog. Without a
+desktop session (SSH, headless) confirm refuses; change the policy in the Tools dashboard instead.
+Your ArmorIQ workspace policy still applies on
 top of this file: for every call the stricter of the two decisions wins.`;
 
 export function parsePolicyArgs(args: readonly string[]): PolicyCommand {
@@ -157,7 +161,7 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
         `Staged proposal ${next.proposalId} (${reason}), based on policy v${state.version}:`,
         diff(state.ir, proposed),
         "",
-        "Nothing is enforced until you apply it. In your own terminal, run:",
+        "Nothing is enforced until you approve it. Run this, then click Apply in the dialog that opens:",
         `  ${cli} policy confirm ${next.proposalId}`,
         `Discard it with: ${cli} policy cancel ${next.proposalId}`,
         `It expires at ${next.expiresAt}.`,
@@ -199,24 +203,46 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
       unlinkSync(pendingFile);
       return { code: 0, output: `Discarded proposal ${pending.proposalId}.` };
     case "confirm": {
-      if (!ctx.interactive) {
-        return { code: 1, output: `Applying a policy change is human-only. Run it yourself in a terminal:\n  ${cli} policy confirm${pending ? ` ${pending.proposalId}` : " <id>"}` };
-      }
       if (!pending) return { code: 1, output: "No staged policy change to confirm. Stage one with add, remove, reset, default or template." };
       if (command.id && command.id !== pending.proposalId) return { code: 1, output: `The staged proposal is ${pending.proposalId}, not ${command.id}.` };
+      const proposed = normalize(pending.proposed);
       const stale =
         Date.parse(pending.expiresAt) <= ctx.now ? "expired"
         : pending.baseVersion !== state.version || pending.baseHash !== state.hash ? "is out of date: policy.json changed after it was staged"
-        : pending.proposalHash !== canonicalPolicyHash(normalize(pending.proposed)) ? "failed its integrity check"
+        : pending.proposalHash !== canonicalPolicyHash(proposed) ? "failed its integrity check"
         : null;
       if (stale) {
         unlinkSync(pendingFile);
         return { code: 1, output: `Proposal ${pending.proposalId} ${stale}. Stage the change again.` };
       }
-      const next: State = { ...state, version: state.version + 1, ir: normalize(pending.proposed) };
+      const changes = diff(state.ir, proposed);
+      const text = [
+        `Apply this change to your local ArmorIQ policy (${file})?`,
+        "",
+        `Proposal ${pending.proposalId}: ${pending.reason}`,
+        `Staged by: ${pending.stagedBy === "terminal" ? "a terminal session" : "an agent or script (no terminal)"}`,
+        "",
+        `Changes from the current policy v${state.version} to v${state.version + 1}:`,
+        changes,
+        "",
+        "Your ArmorIQ workspace policy still applies: for every call the stricter of the two wins.",
+      ].join("\n");
+      let answer: string;
+      try {
+        answer = ctx.dialog(text);
+      } catch {
+        answer = "cancel";
+      }
+      if (answer === "unavailable") {
+        return { code: 1, output: `Applying a policy change needs your approval in a system dialog, and none can be shown here (no desktop session). Nothing was changed. Make the change in the ArmorIQ Tools dashboard instead: ${DASHBOARD}` };
+      }
+      if (answer !== "apply") return { code: 1, output: `Not applied: the dialog was cancelled or closed. Nothing was changed; ${pending.proposalId} is still staged.` };
+      const now = loadState(file);
+      if (now.hash !== state.hash || now.version !== state.version) return { code: 1, output: "Not applied: policy.json changed while the dialog was open. Stage the change again." };
+      const next: State = { ...state, version: state.version + 1, ir: proposed };
       writeJson(file, fileBody(next));
-      unlinkSync(pendingFile);
-      return { code: 0, output: `Policy updated to v${next.version}: ${pending.reason}\n${diff(state.ir, next.ir)}\nThe running daemon picks it up within a second.` };
+      if (existsSync(pendingFile)) unlinkSync(pendingFile);
+      return { code: 0, output: `Policy updated to v${next.version}: ${pending.reason}\n${changes}\nThe running daemon picks it up within a second.` };
     }
   }
 }
@@ -288,9 +314,14 @@ function describe(s: Statement): string {
   return `${s.id}: ${WORDS[s.effect]} ${kind}${target}${s.conditions.length ? " (with conditions)" : ""}`;
 }
 
+function detail(s: Statement): string {
+  const scope = s.principal.type === "agent" && s.resource.type === "workspace" && s.resource.scope === "current" ? "" : ` for ${s.principal.type} ${s.principal.id} on ${s.resource.type} ${s.resource.scope}`;
+  return `${describe(s).replace(" (with conditions)", "")}${scope}${s.conditions.length ? ` when ${JSON.stringify(s.conditions)}` : ""}`;
+}
+
 function diff(before: PolicyIr, after: PolicyIr): string {
-  const was = new Set(before.statements.map(describe));
-  const now = new Set(after.statements.map(describe));
+  const was = new Set(before.statements.map(detail));
+  const now = new Set(after.statements.map(detail));
   const lines = [...[...was].filter((l) => !now.has(l)).map((l) => `- ${l}`), ...[...now].filter((l) => !was.has(l)).map((l) => `+ ${l}`)];
   if (before.defaults.decision !== after.defaults.decision) lines.push(`  unmatched tools: ${before.defaults.decision} -> ${after.defaults.decision}`);
   return lines.length ? lines.join("\n") : "  (no rule changes)";

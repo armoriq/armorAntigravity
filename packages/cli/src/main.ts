@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { DEFAULT_BACKENDS, install, layout, normalizeBackend, preflight, PRODUCT, uninstall, waitForSocket, type Channel, type Deps } from "./install.ts";
 import { deviceLogin, hasLogin, logout } from "./login.ts";
 import { parsePolicyArgs, runPolicyCommand } from "./policy.ts";
+import { nativeConfirmDialog } from "./dialog.ts";
 import { resolveArmoriqDir } from "@armorantigravity/protocol/socket";
 import { realRun } from "./service.ts";
 import { describeSurfaces, detectSurfaces, foundSurfaces, NO_SURFACE } from "./surfaces.ts";
@@ -30,8 +31,8 @@ install    copies the binaries to ~/.armoriq/armorantigravity/bin, signs in to A
 uninstall  removes all of that and stops the daemon. --purge also deletes ~/.armoriq/armorantigravity
            (config, logs, queued uploads). The ArmorIQ login is kept unless --logout is given.
 policy     manages the local policy in ~/.armoriq/armorantigravity/policy.json. Changes are staged and
-           only applied by 'policy confirm', which must be run by you in a terminal. The agent can stage
-           them through the /armor workflow. 'armorantigravity policy help' lists the commands.
+           only applied when you click Apply in the system dialog 'policy confirm' opens. The agent can
+           stage them through the /armor workflow. 'armorantigravity policy help' lists the commands.
 `;
 
 const tty = process.stdout.isTTY && process.env.NO_COLOR === undefined;
@@ -184,7 +185,7 @@ async function cmdLogin(args: string[]): Promise<number> {
 function cmdPolicy(args: string[]): number {
   const dataDir = path.join(resolveArmoriqDir(process.env, home), PRODUCT);
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const result = runPolicyCommand(parsePolicyArgs(args), { dataDir, interactive, now: Date.now() });
+  const result = runPolicyCommand(parsePolicyArgs(args), { dataDir, interactive, now: Date.now(), dialog: nativeConfirmDialog() });
   (result.code === 0 ? console.log : console.error)(result.output);
   return result.code;
 }
