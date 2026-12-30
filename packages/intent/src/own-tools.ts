@@ -5,7 +5,7 @@ import { isPlainObject, mcpPart } from "./plan.ts";
 import type { Conversation, Registry } from "./registry.ts";
 import { parsePlan } from "./stated.ts";
 import { pendingFor, tokenOf, writeState, type SurfaceStore } from "./store.ts";
-import { AGENT_ID, CLIENT_ID, conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type Draft, type IntentKeeper, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
+import { conversationKey, type AuditRow, type ConversationKey, type ConversationRef, type Draft, type IntentKeeper, type Log, type Login, type Plan, type PolicyView, type Token } from "./types.ts";
 
 export const OWN_TOOLS = ["register_intent_plan", "trust_reanchor", "trust_revoke", "trust_delegate", "policy_read"] as const;
 export type OwnTool = (typeof OWN_TOOLS)[number];
@@ -179,7 +179,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     }
     registering.add(conv.key);
     try {
-      return await issue(keeper, store, conv, parsed.plan, revising, reason);
+      return await issue(keeper, store, conv, parsed.plan, revising);
     } finally {
       registering.delete(conv.key);
     }
@@ -196,7 +196,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
     return null;
   }
 
-  async function issue(keeper: IntentKeeper, store: SurfaceStore, conv: Conversation, plan: Plan, revising: { plan: Plan; token: IntentToken } | null, reason: string): Promise<string> {
+  async function issue(keeper: IntentKeeper, store: SurfaceStore, conv: Conversation, plan: Plan, revising: { plan: Plan; token: IntentToken } | null): Promise<string> {
     const id = conv.ref.conversationId;
     const pending = pendingFor(plan, conv.turn);
     const written = await writeState(store, id, (r) => ({
@@ -211,37 +211,7 @@ export function createOwnTools(deps: OwnToolDeps): OwnTools {
       return "Plan not registered: ArmorIQ did not accept the API key, so this session runs in local-only mode on local rules. Run `armorantigravity status` to check the login.";
     }
     const token = tokenFor(conv);
-    if (revising) recordRevision(conv, revising, plan, token, reason);
     return describeRegistered(plan, token, revising !== null);
-  }
-
-  function recordRevision(conv: Conversation, previous: { plan: Plan; token: IntentToken }, plan: Plan, token: Token | null, reason: string): void {
-    const userId = deps.login()?.userId;
-    try {
-      deps.audit({
-        ...(token?.status === "active" ? { plan_id: token.planId } : {}),
-        session_id: conv.ref.conversationId,
-        // ArmorOpenCode omits these, so its revisions show as unknown-agent and unknown-client in the console.
-        agent_id: AGENT_ID,
-        client_id: CLIENT_ID,
-        ...(userId ? { user_id: userId } : {}),
-        step_index: -1,
-        action: "plan_revision",
-        tool: "register_intent_plan",
-        input: {
-          reason: reason.slice(0, 2000),
-          old_plan_id: previous.token.planId,
-          old_plan_hash: previous.plan.hash,
-          new_plan_hash: plan.hash,
-          revision: plan.revision,
-        },
-        status: "held",
-        error_message: `plan_revision: ${reason.slice(0, 500)}`,
-        executed_at: new Date(now()).toISOString(),
-      });
-    } catch (error) {
-      log.error("audit enqueue failed", { error: String(error) });
-    }
   }
 
   function revoke(conv: Conversation, reason: string): string {

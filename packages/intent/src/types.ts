@@ -91,7 +91,7 @@ export interface PolicyView {
   evaluate(tool: string, args: Readonly<Record<string, unknown>>): PolicyVerdict;
 }
 
-export type AuditStatus = "success" | "failed" | "error" | "blocked" | "held";
+export type AuditStatus = "success" | "failed" | "error" | "blocked";
 
 export interface AuditRow {
   readonly plan_id?: string;

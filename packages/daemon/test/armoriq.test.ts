@@ -327,12 +327,12 @@ test("agy 1.4 file tools: ~/.armoriq stays protected inside a registered plan, a
   expect(await hook(agy14("edit_file", { Path: path.join(dataDir, "config.json"), Replacement: "{}", Target: "{" }))).toEqual(protectedDeny);
 }, 60_000);
 
-async function signedInDaemon(): Promise<RunningDaemon> {
+async function signedInDaemon(opts: { sessionIdleMs?: number } = {}): Promise<RunningDaemon> {
   const dataDir = path.join(sandbox.home, ".armoriq", "armorantigravity");
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ backendUrl: backend.url }));
   saveLoginProfile({ backend: backend.url, product: "armorantigravity", apiKey: "ak_test_wiring", email: "dev@example.com", userId: "user-1", orgId: "org-1" });
-  const started = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet });
+  const started = await startDaemon({ env: { ARMORIQ_PROXY_URL: backend.url, ARMORIQ_CSRG_URL: backend.url }, plugins: armoriqPlugins(), log: quiet, ...opts });
   await until(() => backend.seen.some((r) => r.path === "/v1/policy/profiles/active"));
   await Bun.sleep(100);
   return started;
@@ -516,10 +516,77 @@ test("a Block workspace: an MCP call the user approves at the prompt runs, and i
 
   const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
   const echo = rows.filter((r) => r.tool === "mcp_agspike_global_echo");
-  expect(echo.map((r) => [r.status, r.would_be ?? null])).toEqual([
-    ["held", null],
-    ["success", null],
-  ]);
+  expect(echo.map((r) => [r.status, r.would_be ?? null])).toEqual([["success", null]]);
+}, 60_000);
+
+test("a Block workspace: an MCP call the user declines at the prompt is audited once as blocked approval_required when the next turn starts", async () => {
+  backend.mode.now = "enforce";
+  daemon = await signedInDaemon();
+  const r3 = captured();
+  const mcp = r3.get(35)!;
+  const plan = { goal: "Echo", steps: [{ mcp: "agspike-global", tool: "echo", arguments: { text: "mcp-ping" } }] };
+  const register: Capture = { event: "PreToolUse", stdin: { ...mcp.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: plan } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon.paths.socket, "register_intent_plan", plan)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
+  expect(await hook(mcp)).toMatchObject({ decision: "ask" });
+  expect(await hook(r3.get(41)!)).toBeNull();
+  await daemon.stop();
+  daemon = null;
+
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  const echo = rows.filter((r) => r.tool === "mcp_agspike_global_echo");
+  expect(echo.map((r) => [r.status, String(r.error_message).split(":")[0]])).toEqual([["blocked", "approval_required"]]);
+}, 60_000);
+
+const ASK_NOSKIP = path.join(import.meta.dir, "../../../spike/payloads/cli/failure-modes/ft-ask-noskip.jsonl");
+const ECHO_CALL = { name: "call_mcp_tool", args: { ServerName: "agspike-global", ToolName: "echo", Arguments: { text: "mcp-ping" } } };
+const ECHO_PLAN = { goal: "Echo", steps: [{ mcp: "agspike-global", tool: "echo", arguments: { text: "mcp-ping" } }] };
+
+function askNoSkip(): Capture[] {
+  return readFileSync(ASK_NOSKIP, "utf8")
+    .split("\n")
+    .slice(1)
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as { source: string; event: HookEvent; stdin: Record<string, unknown> })
+    .filter((rec) => rec.source === "global")
+    .map((rec) => ({ event: rec.event, stdin: rec.stdin }));
+}
+
+async function registerEcho(conversation: Capture): Promise<void> {
+  const register: Capture = { event: "PreToolUse", stdin: { ...conversation.stdin, toolCall: { name: "call_mcp_tool", args: { ServerName: "armoriq", ToolName: "register_intent_plan", Arguments: ECHO_PLAN } } } };
+  expect(await hook(register)).toEqual({ decision: "allow" });
+  expect(await mcpOutcome(daemon!.paths.socket, "register_intent_plan", ECHO_PLAN)).toEqual({ v: 1, id: "mcp-1", text: expect.stringMatching(/^Intent registered/) });
+}
+
+function echoRows(): [unknown, string][] {
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  return rows.filter((r) => r.tool === "mcp_agspike_global_echo").map((r) => [r.status, String(r.error_message).split(":")[0] ?? ""]);
+}
+
+test("agy headless auto-denies an asked call with no hook after it (ft-ask-noskip), and the call is audited once as blocked approval_required when the daemon stops", async () => {
+  daemon = await signedInDaemon();
+  const replay = askNoSkip();
+  expect(replay.map((c) => c.event)).toEqual(["PreInvocation", "PreToolUse"]);
+  const [turn, asked] = replay as [Capture, Capture];
+  await hook(turn);
+  await registerEcho(asked);
+  expect(await hook({ ...asked, stdin: { ...asked.stdin, toolCall: ECHO_CALL } })).toMatchObject({ decision: "ask" });
+  await daemon.stop();
+  daemon = null;
+  expect(echoRows()).toEqual([["blocked", "approval_required"]]);
+}, 60_000);
+
+test("an asked call with no answer for the session idle window is audited once as blocked approval_required, and a result arriving after that adds no row", async () => {
+  daemon = await signedInDaemon({ sessionIdleMs: 1_500 });
+  const r3 = captured();
+  const mcp = r3.get(35)!;
+  await registerEcho(mcp);
+  expect(await hook(mcp)).toMatchObject({ decision: "ask" });
+  await Bun.sleep(4_500);
+  expect(await hook(r3.get(37)!)).toBeNull();
+  await daemon.stop();
+  daemon = null;
+  expect(echoRows()).toEqual([["blocked", "approval_required"]]);
 }, 60_000);
 
 test("an MCP server the org registered runs inside the plan, and an unregistered one is still held at the prompt", async () => {
@@ -883,6 +950,20 @@ test("a v2 hold is checked through /v1/check with the store token as armorantigr
   expect(await hook(shell)).toEqual({ decision: "deny", reason: `${HELD_PREFIX} (rate limited). ArmorIQ asked to retry the approval check in 7 s.` });
   expect(checkBodies()).toHaveLength(6);
   expect(backend.seen.filter((r) => r.path === "/iap/sdk/enforce" || r.path.startsWith("/delegation/"))).toEqual([]);
+}, 60_000);
+
+test("a held call is audited as blocked with approval_required, a status ArmorIQ accepts, and keeps its matched policy", async () => {
+  const shell = await heldShellDaemon();
+  expect(await hook(shell)).toEqual({ decision: "deny", reason: expect.stringContaining("Approval request req-wiring-1") });
+  await daemon!.stop();
+  daemon = null;
+  const rows = backend.seen.filter((r) => r.path === "/v1/audit").flatMap((r) => (isRows(r.body) ? r.body.rows : []));
+  expect(rows.map((r) => r.status).filter((s) => !["success", "failed", "error", "blocked"].includes(String(s)))).toEqual([]);
+  expect(rows.find((r) => r.tool === "run_command")).toMatchObject({
+    status: "blocked",
+    error_message: expect.stringMatching(/^approval_required: /),
+    output: { matchedPolicy: { name: "Ask first" } },
+  });
 }, 60_000);
 
 test("the held-call check runs on the 8 s command budget: a 4 s answer arrives and a 9 s one keeps the hold", async () => {

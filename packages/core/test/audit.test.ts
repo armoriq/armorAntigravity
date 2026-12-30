@@ -107,8 +107,8 @@ describe("toAuditRow", () => {
   });
 
   test("a held call is recorded as held with the approval reason", () => {
-    const row = build({ status: "held", decision: { kind: "hold", ruleId: "r", reason: "deploys need approval" }, output: null });
-    expect([row.status, row.error_message, row.step_index]).toEqual(["held", "approval_required: deploys need approval", -1]);
+    const row = build({ status: "blocked", decision: { kind: "hold", ruleId: "r", reason: "deploys need approval" }, output: null });
+    expect([row.status, row.error_message, row.step_index]).toEqual(["blocked", "approval_required: deploys need approval", -1]);
   });
 
   test("drift and plan-missing rows omit plan_id", () => {

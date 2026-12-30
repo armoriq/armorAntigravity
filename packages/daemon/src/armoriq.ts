@@ -86,7 +86,7 @@ function withAttribution<T extends { input: Record<string, unknown>; output?: Re
       ...(a.shadow.length ? { shadow: a.shadow.map((s) => ({ policy_id: s.policyId, policy_name: s.policyName, verdict: s.verdict, rule_id: s.rule })) } : {}),
     },
   };
-  if (a.v2 && (row.status === "blocked" || row.status === "held") && row.output === undefined) {
+  if (a.v2 && row.status === "blocked" && row.output === undefined) {
     row.output = { matchedPolicy: { policyId: a.v2.policyId, name: a.v2.policyName, policyVersion: a.v2.policyHash } };
   }
   return row;
@@ -279,19 +279,37 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       at: record.at,
     });
     const capability = capabilityOf(record.call);
-    if (record.status !== "allowed") auditRow(surface, call, decision, record.attribution, record.status, { at: record.at, durationMs: null, error: null, capability, orgMonitor: record.orgMonitor });
-    // A held call the user approves still runs; its result row comes from PostToolUse.
-    if (record.status !== "blocked") {
-      open.set(call.callId, { surface, call, decision, attribution: record.attribution, capability, at: record.at, orgMonitor: record.orgMonitor });
-      if (open.size > MAX_OPEN_CALLS) open.delete(open.keys().next().value ?? call.callId);
+    const opened: OpenCall = { surface, call, decision, attribution: record.attribution, capability, at: record.at, orgMonitor: record.orgMonitor };
+    if (record.status === "held" && record.decision.kind === "ask") return track(asking, opened);
+    if (record.status !== "allowed") return unanswered(opened);
+    track(open, opened);
+  };
+
+  const unanswered = (o: OpenCall) => auditRow(o.surface, o.call, o.decision, o.attribution, "blocked", { at: o.at, durationMs: null, error: null, capability: o.capability, orgMonitor: o.orgMonitor });
+
+  const asking = new Map<string, OpenCall>();
+  const track = (calls: Map<string, OpenCall>, o: OpenCall) => {
+    calls.set(o.call.callId, o);
+    if (calls.size <= MAX_OPEN_CALLS) return;
+    const [callId, oldest] = calls.entries().next().value ?? [o.call.callId, o];
+    calls.delete(callId);
+    if (calls === asking) unanswered(oldest);
+  };
+
+  const notRun = (conversationId: string | null) => {
+    for (const [callId, o] of asking) {
+      if (conversationId !== null && o.call.sessionId !== conversationId) continue;
+      asking.delete(callId);
+      unanswered(o);
     }
   };
 
   const onResult = (payload: PostToolUse, at: number) => {
     const callId = callIdOf(payload.conversationId, payload.stepIdx);
-    const opened = open.get(callId);
+    const opened = open.get(callId) ?? asking.get(callId);
     if (!opened) return;
     open.delete(callId);
+    asking.delete(callId);
     const status: AuditStatus = payload.error === "" ? "success" : "failed";
     auditRow(opened.surface, opened.call, opened.decision, opened.attribution, status, { at, durationMs: Math.max(0, at - opened.at), error: payload.error || null, capability: opened.capability, orgMonitor: opened.orgMonitor });
   };
@@ -376,11 +394,14 @@ function guardRegistration(ctx: DaemonContext, recorder: EvidenceRecorder, reach
       return intentDecide(hook);
     },
     observe(event) {
+      if (event.kind === "session_end") notRun(event.session.conversationId);
       intent.observe(event);
       if (event.kind === "session_start") syncOrg();
       if (event.kind === "hook" && event.hook.payload.event === "PostToolUse") onResult(event.hook.payload, event.hook.receivedAt);
+      if (event.kind === "hook" && event.hook.payload.event !== "PreToolUse" && event.hook.payload.event !== "PostToolUse") notRun(event.hook.payload.conversationId);
     },
     pumps: [
+      { name: "asks", kick() {}, stop: async () => notRun(null) },
       ...intent.pumps,
       { name: "keeper", kick() {}, stop: () => keeper.stop() },
       {
