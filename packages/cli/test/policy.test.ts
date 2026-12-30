@@ -355,6 +355,18 @@ describe("staging and confirm", () => {
     expect(run("list").output.split("\n").filter((l) => l.startsWith("+ "))).toHaveLength(45);
   });
 
+  test("the change to unmatched tools comes first in a long change and is counted", () => {
+    apply("default deny");
+    apply(`add deny ${Array.from({ length: 31 }, (_, i) => `mcp_server_tool${i}`).join(",")}`);
+    const id = proposalId(run("template all-allow").output);
+    run(`confirm ${id}`, { ...human, dialog: answering("cancel") });
+    const lines = (shown.at(-1) ?? "").split("\n");
+    const first = lines.findIndex((l) => l.startsWith("Changes from"));
+    expect(lines[first + 1]).toBe("  unmatched tools: deny -> allow");
+    expect(lines.filter((l) => l.startsWith("- "))).toHaveLength(29);
+    expect(shown.at(-1)).toContain("(2 more lines): 0 rules added and 31 removed in all, and unmatched tools: deny -> allow.");
+  });
+
   test("an unchanged proposal is not staged", () => {
     expect(run("reset").output).toBe("No changes: the proposed policy is the same as the current one.");
     expect(existsSync(pendingFile())).toBe(false);

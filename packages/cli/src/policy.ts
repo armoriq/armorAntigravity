@@ -379,11 +379,12 @@ function clip(changes: string, more: string): string {
   const lines = changes.split("\n");
   const added = lines.filter((l) => l.startsWith("+ ")).length;
   const removed = lines.filter((l) => l.startsWith("- ")).length;
+  const unmatched = lines.find((l) => l.startsWith("  unmatched tools: "));
   const shown = lines.slice(0, DIFF_LINES).map((l) => (l.length > LINE_CHARS ? `${l.slice(0, LINE_CHARS)}...` : l));
   const hidden = lines.length - shown.length;
   const cut = hidden > 0 || lines.some((l) => l.length > LINE_CHARS);
   if (!cut) return shown.join("\n");
-  return [...shown, `Not everything fits here${hidden > 0 ? ` (${hidden} more lines)` : ""}: ${added} rules added and ${removed} removed in all. Cancel and read the full change with: ${more}`].join("\n");
+  return [...shown, `Not everything fits here${hidden > 0 ? ` (${hidden} more lines)` : ""}: ${added} rules added and ${removed} removed in all${unmatched ? `, and ${unmatched.trim()}` : ""}. Cancel and read the full change with: ${more}`].join("\n");
 }
 
 function nextIdNumber(statements: readonly Statement[]): number {
@@ -412,7 +413,7 @@ function diff(before: PolicyIr, after: PolicyIr): string {
   const was = new Set(before.statements.map(detail));
   const now = new Set(after.statements.map(detail));
   const lines = [...[...was].filter((l) => !now.has(l)).map((l) => `- ${visible(l)}`), ...[...now].filter((l) => !was.has(l)).map((l) => `+ ${visible(l)}`)];
-  if (before.defaults.decision !== after.defaults.decision) lines.push(`  unmatched tools: ${before.defaults.decision} -> ${after.defaults.decision}`);
+  if (before.defaults.decision !== after.defaults.decision) lines.unshift(`  unmatched tools: ${before.defaults.decision} -> ${after.defaults.decision}`);
   return lines.length ? lines.join("\n") : "  (no rule changes)";
 }
 
