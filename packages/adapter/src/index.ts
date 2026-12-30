@@ -44,7 +44,7 @@ export {
   type V2Outcome,
 } from "./policy-v2.ts";
 export { segmentedPolicy } from "./shell-policy.ts";
-export { createMcpGate, parseServerList, type McpGate, type McpGateOptions, type McpServerStatus, type McpVerdict, type SyncOutcome } from "./mcp-gate.ts";
+export { createMcpGate, parseServerList, type McpGate, type McpGateOptions, type McpServerStatus, type McpVerdict, type ServerListAnswer, type SyncOutcome } from "./mcp-gate.ts";
 export {
   createDecisionHandler,
   toHookResponse,
