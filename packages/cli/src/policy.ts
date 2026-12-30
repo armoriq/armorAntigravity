@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_TOOLS, compileAntigravityPolicy } from "@armorantigravity/adapter";
+import { ANTIGRAVITY_TOOLS, compileAntigravityPolicy, KNOWN_PROGRAMS as PROGRAMS } from "@armorantigravity/adapter";
 import { canonicalPolicyHash, DEFAULT_POLICY_SOURCE, normalizePolicyIr, type PolicyIr, type Statement } from "@armorantigravity/core";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -25,14 +25,6 @@ const DECISIONS: Readonly<Record<Effect, Decision>> = { permit: "allow", forbid:
 const WORDS: Readonly<Record<Effect, string>> = { permit: "allow", forbid: "deny", require_approval: "hold" };
 const TOOL_NAME = /^[A-Za-z0-9_.*:-]+$/;
 const PRELOAD_VARS = ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"];
-const PROGRAMS = new Set([
-  "git", "gh", "rm", "rmdir", "mv", "cp", "ln", "chmod", "chown", "sudo", "su", "dd", "kill", "pkill", "killall", "shutdown", "reboot",
-  "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "nmap", "netstat", "lsof", "ss", "open", "osascript",
-  "npm", "npx", "yarn", "pnpm", "bun", "node", "deno", "python", "python3", "pip", "pip3", "uv", "ruby", "gem", "go", "cargo", "make",
-  "docker", "podman", "kubectl", "helm", "terraform", "gcloud", "aws", "az", "firebase", "vercel", "brew", "apt", "apt-get",
-  "psql", "mysql", "sqlite3", "redis-cli", "awk", "sed", "cat", "find", "grep", "head", "tail", "less", "jq", "ls", "tree", "tar", "zip", "unzip",
-  "sh", "bash", "zsh",
-]);
 const DIFF_LINES = 30;
 const LINE_CHARS = 160;
 const READ_TOOLS = ["view_file", "list_dir", "find_by_name", "grep_search"];
@@ -177,13 +169,29 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
   const state = loaded.state;
   const pending = readPending(pendingFile);
   const fresh = (p: Pending) => Date.parse(p.expiresAt) > ctx.now;
+  const preload = PRELOAD_VARS.find((name) => ctx.env[name]);
+  const ask = (text: string): string => {
+    try {
+      return ctx.dialog(text);
+    } catch {
+      return "cancel";
+    }
+  };
+  const discardRefused = (p: Pending): PolicyResult | null => {
+    if (p.stagedBy !== "terminal" || !fresh(p)) return null;
+    const id = visible(p.proposalId);
+    if (preload) return { code: 1, output: `Not changed: ${preload} is set, so this process may not be running ArmorIQ's own code. Unset it and try again.` };
+    const answer = ask(`Discard proposal ${id} (${visible(p.reason)})?\n\nIt was staged from a terminal session and is waiting for your approval. Click Apply only if you are replacing or cancelling it yourself.`);
+    if (answer === "apply") return null;
+    if (answer === "unavailable") return { code: 1, output: `Proposal ${id} was staged from a terminal. Replacing or cancelling it needs your approval in a system dialog, and none can be shown here. It expires at ${visible(p.expiresAt)}.` };
+    return { code: 1, output: `Not changed: the dialog was cancelled or closed. ${id} is still staged.` };
+  };
   const stage = (statements: Statement[], decision: Decision, reason: string): PolicyResult => {
     const proposed = normalize({ ...state.ir, defaults: { ...state.ir.defaults, decision }, statements });
     const proposalHash = canonicalPolicyHash(proposed);
     if (proposalHash === state.hash) return { code: 0, output: "No changes: the proposed policy is the same as the current one." };
-    if (!ctx.interactive && pending?.stagedBy === "terminal" && fresh(pending)) {
-      return { code: 1, output: `Proposal ${pending.proposalId} from your terminal is waiting for confirmation, so it cannot be replaced from here.` };
-    }
+    const refused = pending ? discardRefused(pending) : null;
+    if (refused) return refused;
     const next: Pending = {
       proposalId: `pol_${randomUUID().slice(0, 8)}`,
       reason,
@@ -237,14 +245,14 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
       if (!t) return { code: 1, output: `Unknown template ${command.name}. Available: ${Object.keys(TEMPLATES).join(", ")}` };
       return stage(t.rules.map((r, i) => statement(`policy${i + 1}`, r)), t.decision, `template ${command.name}`);
     }
-    case "cancel":
+    case "cancel": {
       if (!pending) return { code: 0, output: "No staged policy change to cancel." };
       if (command.id && command.id !== pending.proposalId) return { code: 1, output: `The staged proposal is ${pending.proposalId}, not ${command.id}.` };
-      if (!ctx.interactive && pending.stagedBy === "terminal" && fresh(pending)) {
-        return { code: 1, output: `Proposal ${pending.proposalId} was staged from your terminal, so it can only be cancelled from a terminal.` };
-      }
+      const refused = discardRefused(pending);
+      if (refused) return refused;
       unlinkSync(pendingFile);
       return { code: 0, output: `Discarded proposal ${pending.proposalId}.` };
+    }
     case "confirm": {
       if (!pending) return { code: 1, output: "No staged policy change to confirm. Stage one with add, remove, reset, default or template." };
       if (command.id && command.id !== pending.proposalId) return { code: 1, output: `The staged proposal is ${pending.proposalId}, not ${command.id}.` };
@@ -258,7 +266,6 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
         unlinkSync(pendingFile);
         return { code: 1, output: `Proposal ${pending.proposalId} ${stale}. Stage the change again.` };
       }
-      const preload = PRELOAD_VARS.find((name) => ctx.env[name]);
       if (preload) return { code: 1, output: `Not applied: ${preload} is set, so this process may not be running ArmorIQ's own code. Unset it and run confirm again.` };
       const changes = diff(state.ir, proposed);
       const text = [
@@ -266,19 +273,14 @@ export function runPolicyCommand(command: PolicyCommand, ctx: PolicyContext): Po
         ...(loaded.error === null ? [] : ["The current policy.json cannot be read and will be replaced."]),
         "",
         `Proposal ${visible(pending.proposalId)}: ${visible(pending.reason)}`,
-        `Staged by: ${pending.stagedBy === "terminal" ? "a terminal session" : "an agent or script (no terminal)"}`,
+        `Staged by: ${pending.stagedBy === "terminal" ? "a terminal session (an agent can also appear as one)" : "an agent or script (no terminal)"}`,
         "",
         `Changes from the current policy v${state.version} to v${state.version + 1}:`,
         clip(changes, `${cli} policy list`),
         "",
         "Your ArmorIQ workspace policy still applies: for every call the stricter of the two wins.",
       ].join("\n");
-      let answer: string;
-      try {
-        answer = ctx.dialog(text);
-      } catch {
-        answer = "cancel";
-      }
+      const answer = ask(text);
       if (answer === "unavailable") {
         return { code: 1, output: `Applying a policy change needs your approval in a system dialog, and none can be shown here (no desktop session). Nothing was changed. Make the change in the ArmorIQ Tools dashboard instead: ${DASHBOARD}` };
       }

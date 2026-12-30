@@ -196,9 +196,9 @@ describe("staging and confirm", () => {
     expect(existsSync(policyFile())).toBe(false);
   });
 
-  test("the agent cannot replace a proposal staged from the terminal, and cancel discards it", () => {
+  test("a proposal staged from the terminal is replaced only through the dialog, and cancel discards it", () => {
     const id = proposalId(run("add deny run_command").output);
-    expect(run("add allow run_command", agent).output).toBe(`Proposal ${id} from your terminal is waiting for confirmation, so it cannot be replaced from here.`);
+    expect(run("add allow run_command", { ...agent, dialog: answering("cancel") }).output).toBe(`Not changed: the dialog was cancelled or closed. ${id} is still staged.`);
     expect(run(`confirm pol_00000000`).output).toBe(`The staged proposal is ${id}, not pol_00000000.`);
     expect(run(`cancel ${id}`).output).toBe(`Discarded proposal ${id}.`);
     expect(run("confirm").output).toStartWith("No staged policy change to confirm.");
@@ -304,13 +304,29 @@ describe("staging and confirm", () => {
     expect(readFileSync(policyFile(), "utf8")).toBe("{ still nope");
   });
 
-  test("the agent cannot cancel a proposal staged from the terminal", () => {
+  test("a proposal staged from a terminal is cancelled or replaced only through the dialog", () => {
     const id = proposalId(run("add deny run_command").output);
-    const result = run(`cancel ${id}`, agent);
-    expect(result.code).toBe(1);
-    expect(result.output).toContain("can only be cancelled from a terminal");
-    expect(existsSync(pendingFile())).toBe(true);
-    expect(run(`cancel ${id}`).output).toBe(`Discarded proposal ${id}.`);
+    for (const who of [agent, human]) {
+      const declined = run(`cancel ${id}`, { ...who, dialog: answering("cancel") });
+      expect(declined.code).toBe(1);
+      expect(declined.output).toBe(`Not changed: the dialog was cancelled or closed. ${id} is still staged.`);
+      const replaced = run("add allow view_file", { ...who, dialog: answering("unavailable") });
+      expect(replaced.code).toBe(1);
+      expect(replaced.output).toContain("none can be shown here");
+      expect(replaced.output).toContain("2026-12-30T10:30:00.000Z");
+    }
+    expect(run(`cancel ${id}`, { ...human, env: { NODE_OPTIONS: "--require x" } }).output).toContain("NODE_OPTIONS is set");
+    expect(proposalId(readFileSync(pendingFile(), "utf8"))).toBe(id);
+    expect(shown.every((t) => t.startsWith(`Discard proposal ${id} (add deny run_command)`))).toBe(true);
+    expect(run(`cancel ${id}`, agent).output).toBe(`Discarded proposal ${id}.`);
+  });
+
+  test("a proposal staged without a terminal is cancelled and replaced without a dialog", () => {
+    const first = proposalId(run("add deny run_command", agent).output);
+    const second = proposalId(run("add deny view_file", agent).output);
+    expect(second).not.toBe(first);
+    expect(run(`cancel ${second}`, agent).output).toBe(`Discarded proposal ${second}.`);
+    expect(shown).toEqual([]);
   });
 
   test("a long change is cut to fit the dialog and points to the full list", () => {

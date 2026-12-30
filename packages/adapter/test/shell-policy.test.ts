@@ -101,7 +101,22 @@ describe("program rules match the program by name", () => {
     expect(policy.evaluate(shellCall(command))).toMatchObject({ effect: "forbid", ruleId: "no-git" });
   });
 
-  test.each(["gitk", "echo git", "ls /usr/bin/git"])("%s is allowed", (command) => {
+  test.each([
+    "/usr/bin/gi? push",
+    "g[i]t push",
+    "xcrun git push",
+    "/usr/bin/env -S git push",
+    "find . -maxdepth 0 -exec git push \\;",
+    "script -q /dev/null git push",
+    `perl -e 'system("git", "push")'`,
+    `python3 -c "import os; os.system('/usr/bin/git push')"`,
+    `node -e "require('child_process').execSync('git push')"`,
+    `ruby -e 'system "git push"'`,
+  ])("a launcher, a glob or inline code that runs the program is denied: %s", (command) => {
+    expect(policy.evaluate(shellCall(command))).toMatchObject({ effect: "forbid", ruleId: "no-git" });
+  });
+
+  test.each(["gitk", "echo git", "ls /usr/bin/git", "/usr/bin/gi?k", `python3 -c "print(s.git)"`, `node -e "console.log(1)"`])("%s is allowed", (command) => {
     expect(policy.evaluate(shellCall(command)).effect).toBe("permit");
   });
 });
